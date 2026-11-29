@@ -250,7 +250,7 @@ export const buildTradeGraph = (history, start, lineup = null) => {
  * Top-down layered layout: layer = longest path from a start, "added" inputs sit one row above
  * the trade they join, rows are ordered to keep parents over children, boxes never overlap.
  */
-export const layoutTradeGraph = (graph, {w = 160, h = 58, gapX = 18, gapY = 46} = {}) => {
+export const layoutTradeGraph = (graph, {w = 160, h = 58, gapX = 18, gapY = 46, anchor = 'top'} = {}) => {
     const byId = new Map(graph.nodes.map(n => [n.id, n]));
     const parents = new Map(graph.nodes.map(n => [n.id, []]));
     const children = new Map(graph.nodes.map(n => [n.id, []]));
@@ -272,6 +272,27 @@ export const layoutTradeGraph = (graph, {w = 160, h = 58, gapX = 18, gapY = 46} 
     for(const n of graph.nodes.filter(n => isInput(n.id))) {
         const target = children.get(n.id)[0];
         layer.set(n.id, Math.max(0, (layer.get(target) ?? 1) - 1));
+    }
+    if(anchor == 'bottom') {
+        // layer by distance from the sinks instead, so every origin sits as high as its own chain needs
+        const depth = new Map();
+        const down = (id, seen = new Set()) => {
+            if(depth.has(id)) return depth.get(id);
+            if(seen.has(id)) return 0;
+            seen.add(id);
+            const cs = children.get(id);
+            const d = cs.length ? Math.max(...cs.map(c => down(c, seen))) + 1 : 0;
+            depth.set(id, d);
+            return d;
+        };
+        graph.nodes.forEach(n => down(n.id));
+        const maxD = Math.max(...depth.values());
+        graph.nodes.forEach(n => layer.set(n.id, maxD - depth.get(n.id)));
+        // "also received" boxes sit beside the asset they came with
+        for(const n of graph.nodes.filter(n => n.role == 'also')) {
+            const p = parents.get(n.id)[0];
+            if(p) layer.set(n.id, layer.get(p) + 1);
+        }
     }
     // a trade must sit below all of its inputs
     let changed = true;
@@ -351,4 +372,110 @@ export const layoutTradeGraph = (graph, {w = 160, h = 58, gapX = 18, gapY = 46} 
         width: Math.max(...boxes.map(b => b.x + w)),
         height: Math.max(...boxes.map(b => b.y + h)),
     };
+};
+
+/**
+ * How did a team come to hold an asset? Returns the event that brought it to the team (before
+ * `beforeId`, or its current stint), skipping a 2022 roster carryover when the earlier records
+ * already had the player on that team. null means a pick the team owned from the start.
+ */
+export const acquisitionEvent = (history, key, team, beforeId = null) => {
+    const evs = sortedEvents(history, key);
+    let end = beforeId == null ? evs.length : evs.findIndex(e => e.id == beforeId);
+    if(end < 0) end = evs.length;
+    const leaves = (e) => (e.from == team && e.to != team) || (e.type == 'pick_used' && e.roster == team);
+    for(let i = end - 1; i >= 0; i--) {
+        const ev = evs[i];
+        if(ev.type == 'pick_used' || ev.to != team) continue;
+        if(ev.type == 'import') {
+            // the team already had him if an earlier arrival isn't followed by a departure
+            for(let j = i - 1; j >= 0; j--) {
+                if(leaves(evs[j])) break;
+                if(evs[j].to == team && evs[j].type != 'pick_used') return evs[j];
+            }
+        }
+        return ev;
+    }
+    return null;
+};
+
+/**
+ * "How they got him": a graph that runs from the team's original assets down to the asset,
+ * through every trade and draft that led there. Edges point forward in time (gave up -> trade ->
+ * received), so the chart reads top-down to the asset at the bottom.
+ */
+export const buildAcquisitionGraph = (history, {asset: rootKey, team, beforeId = null, maxTrades = Infinity}, lineup = null) => {
+    const nodes = new Map();
+    const edges = [];
+    let truncated = false;
+    let hidden = 0; // branches cut off by maxTrades
+    let deepest = 0;
+    const addEdge = (from, to) => { if(!edges.some(e => e.from == from && e.to == to)) edges.push({from, to}); };
+
+    // node for "the team held `key` from acquisition `acq` until `leave`", expanded backwards
+    const holding = (key, leave, role, depth = 0) => {
+        const acq = acquisitionEvent(history, key, team, leave?.id ?? beforeId);
+        const id = `h:${key}:${acq?.id ?? 'origin'}`;
+        if(nodes.has(id)) return id;
+        const asset = history.assets[key];
+        const node = {id, kind: 'asset', asset: key, start: acq, role, lineupPts: lineupBetween(lineup, team, asset || {}, acq, leave), origin: null};
+        nodes.set(id, node);
+        if(nodes.size > MAX_NODES) { truncated = true; node.origin = {type: 'truncated'}; return id; }
+        if(!acq) {
+            node.origin = {type: asset?.kind == 'pick' ? 'own' : 'unknown'};
+            if(role != 'root') node.role = 'origin';
+            return id;
+        }
+        if((acq.type == 'trade' || (acq.type == 'draft' && acq.linked)) && depth >= maxTrades) {
+            node.origin = {type: 'more', ev: acq};
+            if(role != 'root') node.role = 'origin';
+            hidden++;
+            return id;
+        }
+        if(acq.type == 'trade' && acq.tx && history.transactions[acq.tx]) {
+            const t = history.transactions[acq.tx];
+            deepest = Math.max(deepest, depth + 1);
+            const tid = 'tx:' + acq.tx;
+            if(!nodes.has(tid)) {
+                nodes.set(tid, {id: tid, kind: 'trade', tx: acq.tx, ts: t.ts, season: t.season, partners: t.rosters.filter(r => r != team), direction: 'in',
+                    faabSent: t.faab.filter(f => f.from == team).reduce((a, f) => a + f.amount, 0)});
+                // what the team gave up, each traced back
+                for(const m of t.moves.filter(m => m.from == team)) {
+                    const leaveEv = sortedEvents(history, m.asset).find(e => e.tx == acq.tx && e.from == team) || null;
+                    addEdge(holding(m.asset, leaveEv, 'mid', depth + 1), tid);
+                }
+                const faabOut = t.faab.filter(f => f.from == team).reduce((a, f) => a + f.amount, 0);
+                if(faabOut) { const fid = tid + ':faabout'; nodes.set(fid, {id: fid, kind: 'faab', amount: faabOut, role: 'origin', sent: true}); addEdge(fid, tid); }
+                // the other pieces that came back in the same deal
+                for(const m of t.moves.filter(m => m.to == team && m.asset != key)) {
+                    const aid = `also:${m.asset}:${acq.tx}`;
+                    if(!nodes.has(aid)) nodes.set(aid, {id: aid, kind: 'asset', asset: m.asset, role: 'also', start: null, lineupPts: 0});
+                    addEdge(tid, aid);
+                }
+            }
+            node.origin = {type: 'trade'};
+            addEdge(tid, id);
+            return id;
+        }
+        if(acq.type == 'draft' && acq.linked) {
+            node.origin = {type: 'drafted', ev: acq};
+            const usedEv = sortedEvents(history, acq.linked).find(e => e.type == 'pick_used' && e.linked == key) || null;
+            addEdge(holding(acq.linked, usedEv, 'mid', depth), id);
+            return id;
+        }
+        // a leaf: how it first arrived
+        node.origin = {type: acq.type, ev: acq};
+        if(role != 'root') node.role = 'origin';
+        return id;
+    };
+
+    const rootId = holding(rootKey, null, 'root');
+    const all = [...nodes.values()];
+    const summary = {
+        trades: all.filter(n => n.kind == 'trade').length,
+        origins: all.filter(n => n.role == 'origin').length,
+        lineupPts: nodes.get(rootId)?.lineupPts || 0,
+        truncated, hidden, deepest,
+    };
+    return {nodes: all, edges, summary, team, rootId, direction: 'back'};
 };

@@ -4,13 +4,13 @@
     import TeamName from './TeamName.svelte';
     import TreeNode from './TreeNode.svelte';
     import TradeTreeDiagram from './TradeTreeDiagram.svelte';
-    import { buildTree, buildTradeGraph, holdings } from '../utils/helperFunctions/assetTree.js';
+    import { buildTree, buildTradeGraph, buildAcquisitionGraph, acquisitionEvent, holdings } from '../utils/helperFunctions/assetTree.js';
 
     export let history, players, leagueTeamManagers, initialAsset = null, initialView = 'moves';
 
     const PAGE_SIZE = 75;
 
-    let view = ['moves', 'picks', 'best'].includes(initialView) ? initialView : 'moves';
+    let view = ['moves', 'rosters', 'picks', 'best'].includes(initialView) ? initialView : 'moves';
     let selected = initialAsset && history.assets[initialAsset] ? initialAsset : null;
     let query = '';
     let seasonFilter = 'all';
@@ -228,8 +228,33 @@
         : null;
     $: treeSummary = graph?.summary;
     $: treeTeam = treeTrade ? treeTrade.team : treeHolding?.team;
+
+    // "how they got it": trace backwards from a team's holding of the asset
+    let treeDir = 'back';
+    let backPick = null; // chosen team (roster id); default is the current owner or last holder
+    let backDepth = 2;
+    $: (selected, backPick = null, backDepth = 2);
+    const leavingEvent = (key, team, fromEv) => {
+        const evs = [...history.assets[key].events].map(id => history.events[id]).sort((a, b) => a.ts - b.ts || a.id - b.id);
+        const i = fromEv ? evs.findIndex(e => e.id == fromEv.id) : -1;
+        return evs.slice(i + 1).find(e => (e.from == team && e.to != team) || (e.type == 'pick_used' && e.roster == team)) || null;
+    };
+    $: backTeams = (() => {
+        if(!selectedAsset) return [];
+        const latest = new Map();
+        for(const h of assetHoldings) latest.set(h.team, h);
+        return [...latest.values()].map(h => {
+            const leave = leavingEvent(selected, h.team, h.event);
+            return {team: h.team, before: leave, current: !leave && (selectedAsset.kind == 'pick' ? !selectedAsset.usedOn && selectedAsset.owner == h.team : selectedAsset.owner == h.team)};
+        }).sort((a, b) => (b.current - a.current) || ((b.before?.ts ?? Infinity) - (a.before?.ts ?? Infinity)));
+    })();
+    $: backTeam = backTeams.find(t => t.team == backPick) || backTeams[0];
+    $: backGraph = detailMode == 'tree' && treeDir == 'back' && !treeTrade && backTeam
+        ? buildAcquisitionGraph(history, {asset: selected, team: backTeam.team, beforeId: backTeam.before?.id ?? null, maxTrades: backDepth}, history.rankings?.lineup)
+        : null;
+    const openHowAcquired = (key) => { detailMode = 'tree'; treeDir = 'back'; select(key); };
     $: treeSeason = treeTrade ? history.transactions[treeTrade.tx]?.season : (treeHolding?.event?.season ?? selectedAsset?.season);
-    const showTradeTree = (tx, team) => { treeTrade = {tx, team}; detailMode = 'tree'; detailEl?.scrollIntoView({behavior: 'smooth', block: 'start'}); };
+    const showTradeTree = (tx, team) => { treeTrade = {tx, team}; treeDir = 'forward'; detailMode = 'tree'; detailEl?.scrollIntoView({behavior: 'smooth', block: 'start'}); };
     const shortDate = (ts) => new Date(ts).toLocaleDateString(undefined, {month: 'short', year: 'numeric'});
 
     const tradeSides = (txID) => {
@@ -249,6 +274,35 @@
     }));
 
     const teamsForFilter = history.rosterIDs.map(r => ({roster: r, name: currentTeamName(r)})).sort((a, b) => a.name.localeCompare(b.name));
+
+    // ---------- rosters ----------
+    let rosterTeam = teamsForFilter[0]?.roster;
+    const POS_ORDER = ['QB', 'RB', 'WR', 'TE', 'K', 'DEF'];
+    const howAcquired = (key, team) => {
+        const ev = acquisitionEvent(history, key, team);
+        const a = history.assets[key];
+        if(!ev) return a.kind == 'pick' ? 'Own pick' : 'No record';
+        const when = shortDate(ev.ts);
+        if(ev.type == 'trade') {
+            const t = history.transactions[ev.tx];
+            const partners = (t?.rosters || []).filter(r => r != team).map(r => currentTeamName(r)).join(' & ');
+            return `Trade with ${partners}, ${when}`;
+        }
+        if(ev.type == 'draft') return ev.linked ? `Drafted ${ev.season} ${ev.pickLabel}` : `${ev.draftName}, ${ev.pickLabel}`;
+        if(ev.type == 'waiver') return `Waivers${ev.bid != null ? ` ($${ev.bid})` : ''}, ${when}`;
+        if(ev.type == 'free_agent') return `Free agent, ${when}`;
+        if(ev.type == 'import') return 'On the roster at the 2022 move to Sleeper';
+        if(ev.type == 'commissioner') return `Commissioner move, ${when}`;
+        return `No recorded move, ${when}`;
+    };
+    $: rosterPlayers = Object.values(history.assets)
+        .filter(a => a.kind == 'player' && a.owner == rosterTeam)
+        .map(a => ({key: a.key, pos: playerInfo(a.playerID)?.pos || '', name: assetLabel(a.key), how: howAcquired(a.key, rosterTeam)}))
+        .sort((x, y) => (POS_ORDER.indexOf(x.pos) + 1 || 99) - (POS_ORDER.indexOf(y.pos) + 1 || 99) || x.name.localeCompare(y.name));
+    $: rosterPicks = Object.values(history.assets)
+        .filter(a => a.kind == 'pick' && !a.usedOn && a.owner == rosterTeam && a.season >= history.currentSeason)
+        .sort((x, y) => x.season - y.season || x.round - y.round)
+        .map(a => ({key: a.key, name: `${a.season} ${ordinal(a.round)} Round`, from: a.original == rosterTeam ? 'Own pick' : `From ${currentTeamName(a.original)}`, how: howAcquired(a.key, rosterTeam)}));
 </script>
 
 <div class="assetHistory">
@@ -318,7 +372,44 @@
                 <button class:active={detailMode == 'tree'} aria-pressed={detailMode == 'tree'} on:click={() => detailMode = 'tree'}>Trade tree</button>
             </div>
 
-            {#if detailMode == 'tree' && tree}
+            {#if detailMode == 'tree'}
+                <div class="modeTabs small" role="group" aria-label="Direction">
+                    <button class:active={treeDir == 'back' && !treeTrade} aria-pressed={treeDir == 'back' && !treeTrade} on:click={() => { treeDir = 'back'; treeTrade = null; }}>How they got it</button>
+                    <button class:active={treeDir == 'forward' || treeTrade} aria-pressed={treeDir == 'forward' || !!treeTrade} on:click={() => treeDir = 'forward'}>What it became</button>
+                </div>
+                {#if treeDir == 'back' && !treeTrade}
+                    {#if backGraph}
+                        {#if backTeams.length > 1}
+                            <div class="sideChips" role="group" aria-label="Which team">
+                                <span class="small">How this team got it:</span>
+                                {#each backTeams as t}
+                                    <button class:active={backTeam === t} aria-pressed={backTeam === t} on:click={() => backPick = t.team}>
+                                        {currentTeamName(t.team)}
+                                        <span class="small">{t.current ? 'now' : t.before ? `until ${shortDate(t.before.ts)}` : ''}</span>
+                                    </button>
+                                {/each}
+                            </div>
+                        {/if}
+                        <div class="treeSummary">
+                            {#if backGraph.summary.trades}
+                                <strong>{currentTeamName(backTeam.team)}</strong> got {assetLabel(selected)} through {backGraph.summary.trades} {backGraph.summary.trades == 1 ? 'trade' : 'trades'}{backGraph.summary.hidden ? ' shown here' : ''}. Read it top to bottom: what they gave up, each trade, and what came back.
+                            {:else}
+                                <strong>{currentTeamName(backTeam.team)}</strong> didn't trade for {assetLabel(selected)}; the box below says how they got it.
+                            {/if}
+                            {#if backGraph.summary.lineupPts}
+                                {selectedAsset.kind == 'player' ? 'He has' : 'It has'} put <strong>{backGraph.summary.lineupPts.toLocaleString()}</strong> points in their starting lineup{#if history.rankings}{' '}(counted from {Math.min(...history.rankings.pickupSeasons)}){/if}.
+                            {/if}
+                        </div>
+                        <TradeTreeDiagram graph={backGraph} {history} teamName={(r) => currentTeamName(r)} playerLabel={assetLabel} {select} {fmtDate} />
+                        {#if backGraph.summary.hidden}
+                            <button class="more" on:click={() => backDepth += 2}>Show earlier trades</button>
+                        {:else if backDepth > 2}
+                            <button class="more" on:click={() => backDepth = 2}>Show only the last two trades</button>
+                        {/if}
+                    {:else}
+                        <p class="empty">No team has held this yet.</p>
+                    {/if}
+                {:else if tree}
                 {#if treeTrade}
                     <p class="treeIntro">
                         {possessive(teamName(treeTrade.team, treeSeason))} side of the {fmtDate(history.transactions[treeTrade.tx].ts)} trade, followed forward.
@@ -360,6 +451,7 @@
                             <TreeNode node={tree.root} label={assetLabel} sub={assetSub} {teamName} {select} {fmtDate} isRoot />
                         </ul>
                     </div>
+                {/if}
                 {/if}
             {:else}
             <ol class="timeline">
@@ -468,6 +560,7 @@
     {/if}
 
     <div class="viewTabs" role="tablist">
+        <button role="tab" class:active={view == 'rosters'} aria-selected={view == 'rosters'} on:click={() => setView('rosters')}>Rosters</button>
         <button role="tab" class:active={view == 'moves'} aria-selected={view == 'moves'} on:click={() => setView('moves')}>All moves</button>
         <button role="tab" class:active={view == 'picks'} aria-selected={view == 'picks'} on:click={() => setView('picks')}>Draft pick board</button>
         {#if R}<button role="tab" class:active={view == 'best'} aria-selected={view == 'best'} on:click={() => setView('best')}>Best picks</button>{/if}
@@ -523,6 +616,44 @@
         {/if}
         {#if !filteredMoves.length}
             <p class="empty">No moves match those filters.</p>
+        {/if}
+    {:else if view == 'rosters'}
+        <div class="filters">
+            <select bind:value={rosterTeam} aria-label="Team">
+                {#each teamsForFilter as t}<option value={t.roster}>{t.name}</option>{/each}
+            </select>
+            <span class="count">Tap a player or pick to see the trades that brought it here.</span>
+        </div>
+        <div class="tableWrap">
+            <table class="rosterTable">
+                <thead><tr><th>Player</th><th>Pos</th><th>How they got him</th></tr></thead>
+                <tbody>
+                    {#each rosterPlayers as r (r.key)}
+                        <tr>
+                            <td class="asset"><button class="link" on:click={() => openHowAcquired(r.key)}>{r.name}</button></td>
+                            <td><span class="small">{r.pos}</span></td>
+                            <td class="how">{r.how}</td>
+                        </tr>
+                    {/each}
+                </tbody>
+            </table>
+        </div>
+        {#if rosterPicks.length}
+            <h3 class="subhead">Draft picks owned</h3>
+            <div class="tableWrap">
+                <table class="rosterTable">
+                    <thead><tr><th>Pick</th><th>Originally</th><th>How they got it</th></tr></thead>
+                    <tbody>
+                        {#each rosterPicks as r (r.key)}
+                            <tr>
+                                <td class="asset"><button class="link" on:click={() => openHowAcquired(r.key)}>{r.name}</button></td>
+                                <td><span class="small">{r.from}</span></td>
+                                <td class="how">{r.how}</td>
+                            </tr>
+                        {/each}
+                    </tbody>
+                </table>
+            </div>
         {/if}
     {:else if view == 'picks'}
         <div class="filters">
@@ -1067,6 +1198,8 @@
         background: var(--headerPrimary);
         font-weight: 600;
     }
+    .rosterTable .how { color: var(--g555, #555); font-size: 0.9em; }
+    .subhead { font-size: 1em; margin: 1.2em 0 0.5em; }
     .ranks .num { text-align: right; white-space: nowrap; }
     .ranks .strong { font-weight: 700; }
     .ranks .neg { color: var(--badge-drop-fg, #9a2323); }
