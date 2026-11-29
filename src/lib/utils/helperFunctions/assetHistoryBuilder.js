@@ -155,7 +155,7 @@ export const buildAssetHistory = async (startLeagueID, fetchFn = fetch, options 
             const bid = t.settings?.waiver_bid;
 
             const pushEvent = (assetObj, type, from, to, extra = {}) => {
-                const ev = {id: events.length, ts, season, type, asset: assetObj.key, from, to, tx: tx.id, ...extra};
+                const ev = {id: events.length, ts, season, week: t.leg ?? null, type, asset: assetObj.key, from, to, tx: tx.id, ...extra};
                 events.push(ev);
                 assetObj.events.push(ev.id);
                 tx.moves.push({asset: assetObj.key, from, to, ...extra});

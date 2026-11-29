@@ -7,7 +7,7 @@
 
     const PAGE_SIZE = 75;
 
-    let view = ['moves', 'picks'].includes(initialView) ? initialView : 'moves';
+    let view = ['moves', 'picks', 'best'].includes(initialView) ? initialView : 'moves';
     let selected = initialAsset && history.assets[initialAsset] ? initialAsset : null;
     let query = '';
     let seasonFilter = 'all';
@@ -46,6 +46,31 @@
         'hq-roster': 'The HQ sheet last had him somewhere else, so he moved by a waiver claim, free-agent pickup or trade the sheet didn’t record.',
         gap: 'The next recorded move has this team sending it, but no earlier record shows them getting it.',
     };
+    // ---------- rankings
+    const R = history.rankings;
+    const statFirst = R ? Math.min(...R.statSeasons) : null;
+    const rookieFirst = R ? Math.min(...[...R.rookieSteals, ...R.rookieBest].map(r => r.season)) : null;
+    const pickupFirst = R ? Math.min(...R.pickupSeasons) : null;
+    const rankLists = R ? [
+        {id: 'steals', label: 'Draft steals', kind: 'value', list: R.rookieSteals,
+         blurb: `Rookie picks from ${rookieFirst}–${history.currentSeason - 1} that produced the most beyond what their draft slot usually does.`},
+        {id: 'best', label: 'Most valuable picks', kind: 'total', list: R.rookieBest,
+         blurb: 'Rookie picks ranked by total points above replacement since they were drafted.'},
+        ...(R.startupSteals.length ? [{id: 'startup', label: `${statFirst} startup steals`, kind: 'value', list: R.startupSteals,
+         blurb: `The ${statFirst} dynasty startup draft, scored the same way: production per season against what that part of the draft usually returned.`}] : []),
+        {id: 'pickups', label: 'Best pickups', kind: 'pickup', list: R.pickups,
+         blurb: `Waiver claims and free-agent signings since ${pickupFirst}, ranked by the points they put in that team's starting lineup above a replacement-level starter, from the add until they left the roster.`},
+        {id: 'busts', label: 'First-round misses', kind: 'bust', list: R.rookieBusts,
+         blurb: `First-round rookie picks from ${rookieFirst}–${history.currentSeason - 2} that fell furthest short of their slot.`},
+    ] : [];
+    let rankId = 'steals';
+    let rankTeam = 'all';
+    $: rankList = rankLists.find(l => l.id == rankId);
+    $: rankRows = rankList ? rankList.list.filter(r => rankTeam == 'all' || r.roster == rankTeam).slice(0, rankId == 'busts' ? 10 : 25) : [];
+    const fmt1 = (x) => (Math.round(x * 10) / 10).toLocaleString(undefined, {minimumFractionDigits: 1, maximumFractionDigits: 1});
+    const signed = (x) => (x > 0 ? '+' : '') + fmt1(x);
+    const posTag = (key) => playerInfo(history.assets[key]?.playerID)?.pos || '';
+
     const legacySeasons = history.legacy?.seasons || [];
     const legacyRange = legacySeasons.length ? `${Math.min(...legacySeasons)}–${Math.max(...legacySeasons)}` : '';
 
@@ -369,6 +394,7 @@
     <div class="viewTabs" role="tablist">
         <button role="tab" class:active={view == 'moves'} aria-selected={view == 'moves'} on:click={() => setView('moves')}>All moves</button>
         <button role="tab" class:active={view == 'picks'} aria-selected={view == 'picks'} on:click={() => setView('picks')}>Draft pick board</button>
+        {#if R}<button role="tab" class:active={view == 'best'} aria-selected={view == 'best'} on:click={() => setView('best')}>Best picks</button>{/if}
     </div>
 
     {#if view == 'moves'}
@@ -422,7 +448,7 @@
         {#if !filteredMoves.length}
             <p class="empty">No moves match those filters.</p>
         {/if}
-    {:else}
+    {:else if view == 'picks'}
         <div class="filters">
             <select bind:value={pickSeason} aria-label="Draft season">
                 {#each history.pickSeasons as s}<option value={s}>{s} draft{s > history.currentSeason || !history.assets[`pick:${s}-1-${history.rosterIDs[0]}`]?.usedOn ? ' (future)' : ''}</option>{/each}
@@ -462,6 +488,74 @@
                 </tbody>
             </table>
         </div>
+    {:else if rankList}
+        <div class="rankChips" role="group" aria-label="Ranking">
+            {#each rankLists as l}
+                <button class:active={rankId == l.id} aria-pressed={rankId == l.id} on:click={() => rankId = l.id}>{l.label}</button>
+            {/each}
+        </div>
+        <div class="filters">
+            <select bind:value={rankTeam} aria-label="Team">
+                <option value="all">All teams</option>
+                {#each teamsForFilter as t}<option value={t.roster}>{t.name}</option>{/each}
+            </select>
+            <span class="count">{rankList.blurb}</span>
+        </div>
+        <div class="tableWrap">
+            <table class="ranks">
+                <thead>
+                    <tr>
+                        <th class="num">#</th>
+                        <th>Player</th>
+                        {#if rankList.kind == 'pickup'}
+                            <th class="num">Lineup pts above repl.</th><th>Added</th>{#if rankTeam == 'all'}<th>Team</th>{/if}<th class="num">Lineup pts</th><th class="num">Starts</th><th>Stayed through</th>
+                        {:else if rankList.kind == 'total'}
+                            <th class="num">Pts above repl. (total)</th><th>Pick</th>{#if rankTeam == 'all'}<th>Drafted by</th>{/if}<th class="num">PPG</th><th class="num">Games</th>
+                        {:else}
+                            <th class="num">{rankList.kind == 'bust' ? 'Short by' : 'Steal'}</th><th>Pick</th>{#if rankTeam == 'all'}<th>Drafted by</th>{/if}<th class="num">Pts above repl. per season</th><th class="num">Slot usually gives</th>
+                        {/if}
+                    </tr>
+                </thead>
+                <tbody>
+                    {#each rankRows as r (r.player + r.season + (r.week ?? r.pickLabel))}
+                        <tr>
+                            <td class="num rankNo">{rankList.list.indexOf(r) + 1}</td>
+                            <td class="asset">
+                                <button class="link" on:click={() => select(r.player)}>{assetLabel(r.player)}</button>
+                                <span class="small">{posTag(r.player)}</span>
+                            </td>
+                            {#if rankList.kind == 'pickup'}
+                                <td class="num strong">{signed(r.lineupPar)}</td>
+                                <td class="date">{r.season} wk {r.week}{#if r.bid != null}<span class="small">${r.bid}</span>{/if}</td>
+                                {#if rankTeam == 'all'}<td class="teamCell">{teamName(r.roster, r.season)}</td>{/if}
+                                <td class="num">{fmt1(r.lineupPts)}</td>
+                                <td class="num">{r.started}</td>
+                                <td class="date">{r.stillThere ? 'still rostered' : `${r.through.season} wk ${r.through.week}`}</td>
+                            {:else if rankList.kind == 'total'}
+                                <td class="num strong">{Math.round(r.par).toLocaleString()}</td>
+                                <td class="date">{r.season} {r.pickLabel}</td>
+                                {#if rankTeam == 'all'}<td class="teamCell">{teamName(r.roster, r.season)}</td>{/if}
+                                <td class="num">{fmt1(r.ppg)}</td>
+                                <td class="num">{r.gp}</td>
+                            {:else}
+                                <td class="num strong" class:neg={rankList.kind == 'bust'}>{rankList.kind == 'bust' ? fmt1(-r.steal) : signed(r.steal)}</td>
+                                <td class="date">{r.season} {r.pickLabel}</td>
+                                {#if rankTeam == 'all'}<td class="teamCell">{teamName(r.roster, r.season)}</td>{/if}
+                                <td class="num">{fmt1(r.parPerSeason)}</td>
+                                <td class="num">{fmt1(r.expected)}</td>
+                            {/if}
+                        </tr>
+                    {/each}
+                </tbody>
+            </table>
+        </div>
+        {#if !rankRows.length}<p class="empty">No players from this team on this list.</p>{/if}
+        <details class="about method">
+            <summary>How these are scored</summary>
+            <p><strong>Points above replacement</strong> is what a player scored beyond a replacement-level starter at his position, using this league's scoring. Replacement is the player ranked {R.replacementRank.QB}th at QB, {R.replacementRank.RB}th at RB, {R.replacementRank.WR}th at WR and {R.replacementRank.TE}th at TE each season, roughly the last starter in a 12-team superflex league. A season below replacement counts as zero.</p>
+            <p><strong>Draft picks</strong> are judged on points above replacement per season since the pick (this season counts as {R.completedWeeks} of 17 weeks), against the average for picks within three slots, smoothed so earlier slots never expect less than later ones. Season stats come from Sleeper back to {statFirst}; {legacyRange ? `Seasons ${legacyRange} are scored with the league's ${pickupFirst} Sleeper settings, because the earlier platform's settings aren't recorded.` : ''} {history.currentSeason} rookies are left out until they've played a full season.</p>
+            <p><strong>Pickups</strong> count only weeks the player was in that team's starting lineup, from the week he was added until he left the roster, including later seasons. Waiver and free-agent moves are only recorded from {pickupFirst}.</p>
+        </details>
     {/if}
 </div>
 
@@ -829,6 +923,34 @@
         color: var(--g999, #999);
     }
 
+    .rankChips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.4em;
+        margin-bottom: 0.7em;
+    }
+    .rankChips button {
+        font: inherit;
+        font-size: 0.88em;
+        padding: 0.35em 0.8em;
+        border-radius: 999px;
+        border: 1px solid var(--ddd);
+        background: var(--fff);
+        color: inherit;
+        cursor: pointer;
+    }
+    .rankChips button.active {
+        border-color: var(--blueOne);
+        background: var(--headerPrimary);
+        font-weight: 600;
+    }
+    .ranks .num { text-align: right; white-space: nowrap; }
+    .ranks .strong { font-weight: 700; }
+    .ranks .neg { color: var(--badge-drop-fg, #9a2323); }
+    .ranks .rankNo { color: var(--g999, #999); }
+    .ranks .teamCell { white-space: nowrap; }
+    .ranks .asset { min-width: 130px; }
+    .method { margin-top: 1.2em; }
     .board td {
         padding: 0.3em;
         min-width: 140px;
