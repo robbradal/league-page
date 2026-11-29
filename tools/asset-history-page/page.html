@@ -1,0 +1,132 @@
+<title>TPOSL Asset History</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Space+Grotesk:wght@600;700&display=swap">
+<style>
+  /* Layout: one centered column; the ledger and pick board scroll sideways inside their own boxes on phones. */
+  :root {
+    --bg: #f3f5f8;
+    --fff: #ffffff;          /* card surface */
+    --eee: #eef1f5;
+    --ddd: #d9dee6;
+    --aaa: #9aa3b0;
+    --g999: #6b7480;         /* muted text */
+    --g555: #4a525d;
+    --g111: #14181d;         /* body text */
+    --blueOne: #0b3a6f;      /* league navy */
+    --blueTwo: #0a6fc2;      /* links */
+    --headerPrimary: #e3eef9;
+    --transactHeader: #f4f9ff;
+    --draftSwapped: #f2f8ff;
+    --waiverAdd: #e3f6ea;
+    --waiverDrop: #fde8e8;
+    --PICKSfade: #5f9e3a;
+    --Budget: #6c3fc4;
+    --badge-trade-bg: #d8eafc; --badge-trade-fg: #0b3a6f;
+    --badge-add-fg: #1b6a3b;
+    --badge-drop-fg: #9a2323;
+    --badge-draft-bg: #e5f2da; --badge-draft-fg: #3d6a1d;
+    --badge-com-bg: #fbefcc; --badge-com-fg: #735200;
+    --flag-bg: #fff6da; --flag-edge: #c9971a;
+    --keep-edge: #2e9e5b; --keep-fg: #1b6a3b;
+    --tt-start: #e6f4dc; --tt-kept: #a8d88a; --tt-lost: #dcdcdc; --tt-ink: #14181d;
+    --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-display: "Space Grotesk", "Inter", system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0f1216; --fff: #171b21; --eee: #222831; --ddd: #2e3540; --aaa: #5b6573;
+      --g999: #9aa4b2; --g555: #b8c0cb; --g111: #e9edf2;
+      --blueOne: #3d8fd6; --blueTwo: #6cb6ff; --headerPrimary: #1f2a36;
+      --transactHeader: #1a222b; --draftSwapped: #1a2430; --waiverAdd: #183324; --waiverDrop: #3a1e1e;
+      --PICKSfade: #5f9e3a; --Budget: #b394ff;
+      --badge-trade-bg: #1d3550; --badge-trade-fg: #a9d2ff;
+      --badge-add-fg: #8fe0ad; --badge-drop-fg: #ffadad;
+      --badge-draft-bg: #23361a; --badge-draft-fg: #b8e39b;
+      --badge-com-bg: #3d3214; --badge-com-fg: #f2d27a;
+      --flag-bg: #2e2612; --flag-edge: #c9971a; --keep-edge: #3fb873; --keep-fg: #8fe0ad;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0f1216; --fff: #171b21; --eee: #222831; --ddd: #2e3540; --aaa: #5b6573;
+    --g999: #9aa4b2; --g555: #b8c0cb; --g111: #e9edf2;
+    --blueOne: #3d8fd6; --blueTwo: #6cb6ff; --headerPrimary: #1f2a36;
+    --transactHeader: #1a222b; --draftSwapped: #1a2430; --waiverAdd: #183324; --waiverDrop: #3a1e1e;
+    --PICKSfade: #5f9e3a; --Budget: #b394ff;
+    --badge-trade-bg: #1d3550; --badge-trade-fg: #a9d2ff;
+    --badge-add-fg: #8fe0ad; --badge-drop-fg: #ffadad;
+    --badge-draft-bg: #23361a; --badge-draft-fg: #b8e39b;
+    --badge-com-bg: #3d3214; --badge-com-fg: #f2d27a;
+    --flag-bg: #2e2612; --flag-edge: #c9971a; --keep-edge: #3fb873; --keep-fg: #8fe0ad;
+    color-scheme: dark;
+  }
+  body {
+    background: var(--bg);
+    color: var(--g111);
+    font-family: var(--font-body);
+    font-size: 15px;
+  }
+  #app {
+    max-width: 1100px;
+    margin: 0 auto;
+    padding-block: 20px 48px;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+  .league {
+    text-align: center;
+    font-size: 0.75rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--g999);
+    margin: 0;
+  }
+  #app h1, #app h2 { font-family: var(--font-display); text-wrap: balance; }
+  #app h1 { font-size: clamp(1.8rem, 6vw, 2.6rem); }
+  #app table, #app .count, #app .date { font-variant-numeric: tabular-nums; }
+  #app .viewTabs button.active { color: var(--fff); }
+  #app .pickBadge { color: #fff; }
+  #app .badge.trade, #app .badge.unrecorded, #app .trades { background: var(--badge-trade-bg); color: var(--badge-trade-fg); }
+  #app .badge.waiver, #app .badge.free_agent { background: var(--waiverAdd); color: var(--badge-add-fg); }
+  #app .badge.drop { background: var(--waiverDrop); color: var(--badge-drop-fg); }
+  #app .badge.draft { background: var(--badge-draft-bg); color: var(--badge-draft-fg); }
+  #app .badge.commissioner { background: var(--badge-com-bg); color: var(--badge-com-fg); }
+  #app button:focus-visible, #app select:focus-visible, #app input:focus-visible { outline: 2px solid var(--blueTwo); outline-offset: 2px; }
+  .status { text-align: center; color: var(--g999); padding: 3rem 0; }
+  .stamp { text-align: center; color: var(--g999); font-size: 0.8rem; margin-top: 2rem; }
+  @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+
+<div id="app">
+  <p class="league">This Piece of Shit League</p>
+  <div id="mount"><p class="status">Loading every trade, waiver claim and draft pick since 2022…</p></div>
+  <p class="stamp" id="stamp"></p>
+</div>
+
+<script src="app.js" charset="utf-8"></script>
+<script>
+  (async () => {
+    const mountEl = document.getElementById('mount');
+    try {
+      const res = await fetch('league-data.json');
+      if (!res.ok) throw new Error('The league data file did not load (HTTP ' + res.status + ').');
+      const data = await res.json();
+      mountEl.innerHTML = '';
+      LeagueHistory.mount(mountEl, {
+        history: data.history,
+        players: data.players,
+        leagueTeamManagers: data.leagueTeamManagers,
+      });
+      const d = new Date(data.generated);
+      document.getElementById('stamp').textContent =
+        'Data from Sleeper, current as of ' + d.toLocaleDateString(undefined, { month: 'long', day: 'numeric', year: 'numeric' }) + '.';
+    } catch (err) {
+      mountEl.innerHTML = '';
+      const p = document.createElement('p');
+      p.className = 'status';
+      p.textContent = 'Could not load the league history. ' + err.message + ' Reload the page to try again.';
+      mountEl.appendChild(p);
+    }
+  })();
+</script>
