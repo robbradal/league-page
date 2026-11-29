@@ -20,7 +20,15 @@ const getJSON = async (fetchFn, path) => {
     return res.json();
 };
 
-export const buildAssetHistory = async (startLeagueID, fetchFn = fetch) => {
+/**
+ * options.legacy (optional): pre-Sleeper history from the league's own records, shaped like
+ * { drafts: [{season, name, ts, approxDate, startup, picks: [{label, round, pickNo, chain, by, player}]}],
+ *   trades: [{id, ts, season, rosters, moves: [{asset, from, to}], faab, conditions, flags, dateNote, note, text}],
+ *   players: {slug: {fn, ln, pos}}, seasons: [..], skipped: [..], source }
+ * When given, Sleeper's first startup draft is treated as the roster import it was.
+ */
+export const buildAssetHistory = async (startLeagueID, fetchFn = fetch, options = {}) => {
+    const legacy = options.legacy || null;
     // 1. walk the league chain (newest first)
     const leagues = [];
     let currentLeagueID = startLeagueID;
@@ -89,6 +97,8 @@ export const buildAssetHistory = async (startLeagueID, fetchFn = fetch) => {
             const teams = draft.settings?.teams || Object.keys(draft.slot_to_roster_id || {}).length || 12;
             const ts = draft.last_picked || draft.start_time || 0;
             const draftName = `${season} ${isStartup ? 'Startup' : 'Rookie'} Draft`;
+            // with earlier records loaded, Sleeper's startup draft was just the existing rosters being carried over
+            const draftEventType = legacy && isStartup ? 'import' : 'draft';
 
             for(const pick of draft.picks) {
                 if(!pick.player_id) continue;
@@ -121,9 +131,9 @@ export const buildAssetHistory = async (startLeagueID, fetchFn = fetch) => {
                     pickAsset.events.push(usedEvent.id);
                 }
                 const draftEvent = {
-                    id: events.length, ts: (draft.start_time || ts) + pick.pick_no, season, type: 'draft',
+                    id: events.length, ts: (draft.start_time || ts) + pick.pick_no, season, type: draftEventType,
                     asset: player.key, from: null, to: pick.roster_id, roster: pick.roster_id,
-                    linked: pickAssetKey, pickLabel, draftName,
+                    linked: pickAssetKey, pickLabel, draftName, ...(isStartup ? {startupDraft: draft.draft_id} : {}),
                 };
                 events.push(draftEvent);
                 player.events.push(draftEvent.id);
@@ -175,6 +185,47 @@ export const buildAssetHistory = async (startLeagueID, fetchFn = fetch) => {
         }
     }
 
+    // 4b. pre-Sleeper history (drafts and trades from the league's own records)
+    if(legacy) {
+        for(const slug in (legacy.players || {})) playerNames[slug] = legacy.players[slug];
+        const assetFor = (key) => {
+            if(key.startsWith('player:')) return ensurePlayer(key.slice(7));
+            const [season, round, original] = key.slice(5).split('-');
+            return ensurePick(season, round, original);
+        };
+        for(const draft of legacy.drafts || []) {
+            if(!draft.startup) seasonsWithCompletedDraft.add(draft.season);
+            for(const pick of draft.picks) {
+                const player = assetFor(pick.player);
+                let pickAssetKey = null;
+                const ts = draft.ts + pick.pickNo;
+                if(!draft.startup) {
+                    const pickAsset = ensurePick(draft.season, pick.round, pick.chain[0]);
+                    pickAssetKey = pickAsset.key;
+                    pickAsset.usedOn = {player: player.key, pickLabel: pick.label, pickNo: pick.pickNo, roster: pick.by, chain: pick.chain, draftStart: draft.ts, season: draft.season};
+                    const usedEvent = {id: events.length, ts, season: draft.season, type: 'pick_used', asset: pickAsset.key, from: pick.by, to: null, roster: pick.by,
+                        linked: player.key, pickLabel: pick.label, draftName: draft.name, source: 'hq', approxDate: draft.approxDate};
+                    events.push(usedEvent);
+                    pickAsset.events.push(usedEvent.id);
+                }
+                const draftEvent = {id: events.length, ts, season: draft.season, type: 'draft', asset: player.key, from: null, to: pick.by, roster: pick.by,
+                    linked: pickAssetKey, pickLabel: pick.label, draftName: draft.name, source: 'hq', approxDate: draft.approxDate};
+                events.push(draftEvent);
+                player.events.push(draftEvent.id);
+            }
+        }
+        for(const t of legacy.trades || []) {
+            const tx = {...t, type: 'trade', source: 'hq'};
+            for(const m of t.moves) {
+                const assetObj = assetFor(m.asset);
+                const ev = {id: events.length, ts: t.ts, season: t.season, type: 'trade', asset: assetObj.key, from: m.from, to: m.to, tx: t.id, source: 'hq'};
+                events.push(ev);
+                assetObj.events.push(ev.id);
+            }
+            transactions[t.id] = tx;
+        }
+    }
+
     // 5. make sure every pick exists (including untraded future picks)
     const rounds = currentLeague.settings?.draft_rounds || 3;
     const rosterIDs = currentRosters.map(r => r.roster_id).sort((a, b) => a - b);
@@ -189,10 +240,40 @@ export const buildAssetHistory = async (startLeagueID, fetchFn = fetch) => {
         }
     }
 
+    // 5b. Sleeper can file a startup (roster import) draft's picks under the wrong team when teams are
+    // reassigned after it. Each player's next move says who really had him, so vote on a per-draft
+    // correction and apply it only where the evidence is overwhelming.
+    const startupVotes = {};
+    for(const key in assets) {
+        const asset = assets[key];
+        if(asset.kind != 'player') continue;
+        const evs = [...asset.events].sort((x, y) => events[x].ts - events[y].ts || x - y).map(id => events[id]);
+        evs.forEach((ev, i) => {
+            if(!ev.startupDraft) return;
+            const next = evs.slice(i + 1).find(n => n.type != 'unrecorded' && (n.from != null || n.to != null));
+            if(!next || next.from == null) return;
+            const votes = ((startupVotes[ev.startupDraft] ||= {})[ev.to] ||= {});
+            votes[next.from] = (votes[next.from] || 0) + 1;
+        });
+    }
+    const startupFix = {};
+    for(const draftId in startupVotes) {
+        for(const filed in startupVotes[draftId]) {
+            const votes = startupVotes[draftId][filed];
+            const total = Object.values(votes).reduce((a, b) => a + b, 0);
+            const [best, n] = Object.entries(votes).sort((a, b) => b[1] - a[1])[0];
+            if(best != filed && n >= 5 && n / total >= 0.8) (startupFix[draftId] ||= {})[filed] = parseInt(best);
+        }
+    }
+    for(const ev of events) {
+        const fix = ev.startupDraft && startupFix[ev.startupDraft]?.[ev.to];
+        if(fix) { ev.to = fix; ev.roster = fix; }
+    }
+
     // 6. Sleeper doesn't log every pick trade (e.g. trades made inside the startup draft room).
     // Reconcile replayed ownership against Sleeper's authoritative owner and add the missing hops.
-    const addUnrecorded = (asset, from, to, ts, season) => {
-        const ev = {id: events.length, ts, season, type: 'unrecorded', asset: asset.key, from, to};
+    const addUnrecorded = (asset, from, to, ts, season, basis = 'sleeper') => {
+        const ev = {id: events.length, ts, season, type: 'unrecorded', asset: asset.key, from, to, basis};
         events.push(ev);
         asset.events.push(ev.id);
     };
@@ -214,15 +295,63 @@ export const buildAssetHistory = async (startLeagueID, fetchFn = fetch) => {
             addUnrecorded(asset, replayed, actualOwner, ts, season);
         }
     };
+    // a trade that sends something its sender wasn't recorded as holding means a move is missing
+    // (a conditional pick paying out, a deal nobody wrote down): add that hop just before the trade
+    const gapFills = [];
     for(const key in assets) {
         const asset = assets[key];
-        if(asset.kind == 'pick' && asset.usedOn) {
+        let owner = asset.kind == 'pick' ? asset.original : null;
+        for(const eid of [...asset.events].sort((x, y) => events[x].ts - events[y].ts || x - y)) {
+            const ev = events[eid];
+            if(ev.type == 'pick_used') continue;
+            if(ev.from != null && owner != null && ev.from != owner && ['trade', 'commissioner', 'drop'].includes(ev.type)) {
+                gapFills.push([asset, owner, ev.from, ev.ts - 1, ev.season, ev.source == 'hq' ? 'hq-gap' : 'gap']);
+            }
+            owner = ev.type == 'drop' ? null : (ev.to ?? owner);
+        }
+    }
+    for(const g of gapFills) addUnrecorded(...g);
+
+    // a pre-Sleeper draft board lists every owner a pick passed through ("via" chain):
+    // fill in only the hops the trade records don't already explain
+    const reconcileChain = (asset) => {
+        const {chain, roster: actual, draftStart, season} = asset.usedOn;
+        const replayed = replayOwner(asset);
+        if(replayed == actual) return;
+        const lastMove = Math.max(draftStart - 10, ...asset.events.map(id => events[id]).filter(ev => ev.type != 'pick_used').map(ev => ev.ts));
+        const at = chain.lastIndexOf(replayed);
+        const hops = at >= 0 && chain.indexOf(actual, at) > at ? chain.slice(at, chain.indexOf(actual, at) + 1) : [replayed, actual];
+        for(let i = 1; i < hops.length; i++) addUnrecorded(asset, hops[i - 1], hops[i], lastMove + i, season, 'hq-draft-board');
+    };
+    for(const key in assets) {
+        const asset = assets[key];
+        if(asset.kind == 'pick' && asset.usedOn?.chain) {
+            reconcileChain(asset);
+        } else if(asset.kind == 'pick' && asset.usedOn) {
             reconcile(asset, asset.usedOn.roster, asset.usedOn.previousOwner, asset.usedOn.draftStart - 10, asset.usedOn.season);
         }
     }
     for(const tp of currentTradedPicks) {
         const pick = assets[pickKey(tp.season, tp.round, tp.roster_id)];
         if(pick && !pick.usedOn) reconcile(pick, tp.owner_id, tp.previous_owner_id, Date.now(), currentSeason);
+    }
+
+    // 6b. players carried over into Sleeper: if the earlier records last had them somewhere else,
+    // they moved by a waiver, free-agent pickup or trade that was never written down
+    if(legacy) {
+        for(const key in assets) {
+            const asset = assets[key];
+            if(asset.kind != 'player') continue;
+            const evs = [...asset.events].sort((a, b) => events[a].ts - events[b].ts || a - b).map(id => events[id]);
+            const imp = evs.find(ev => ev.type == 'import');
+            if(!imp || !evs.some(ev => ev.source == 'hq')) continue;
+            let owner = null;
+            for(const ev of evs) {
+                if(ev === imp) break;
+                owner = ev.type == 'drop' ? null : (ev.to ?? owner);
+            }
+            if(owner != imp.to) addUnrecorded(asset, owner, imp.to, imp.ts - 1, imp.season, 'hq-roster');
+        }
     }
 
     // 7. draft picks have no timestamp of their own; make sure a pick is only "used"
@@ -268,7 +397,8 @@ export const buildAssetHistory = async (startLeagueID, fetchFn = fetch) => {
 
     return {
         currentSeason,
-        seasons: seasonData.map(s => s.season).sort((a, b) => b - a),
+        seasons: [...new Set([...seasonData.map(s => s.season), ...(legacy?.seasons || [])])].sort((a, b) => b - a),
+        legacy: legacy ? {source: legacy.source, seasons: legacy.seasons, skipped: legacy.skipped || []} : null,
         pickSeasons: [...pickSeasons].sort((a, b) => b - a),
         rounds,
         rosterIDs,

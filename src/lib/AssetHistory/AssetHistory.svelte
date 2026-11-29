@@ -20,7 +20,8 @@
 
     const typeLabels = {
         trade: 'Trade',
-        unrecorded: 'Trade',
+        unrecorded: 'Unrecorded',
+        import: 'To Sleeper',
         waiver: 'Waiver',
         free_agent: 'Free Agent',
         drop: 'Drop',
@@ -35,7 +36,18 @@
         ['drop', 'Drops'],
         ['draft', 'Draft selections'],
         ['commissioner', 'Commissioner moves'],
+        ['import', 'Carried over to Sleeper'],
+        ...(history.legacy ? [['hq', 'From the HQ sheet']] : []),
     ];
+    const unrecordedNotes = {
+        sleeper: 'Sleeper has no transaction record for this trade (it was probably made inside the startup draft room), so the date is approximate.',
+        'hq-draft-board': 'The HQ draft board lists this team in the pick’s “via” chain, but the trade ledger has no matching trade, so the date is approximate.',
+        'hq-gap': 'The next recorded trade has this team sending it, but no earlier record shows them getting it (often a conditional pick paying out).',
+        'hq-roster': 'The HQ sheet last had him somewhere else, so he moved by a waiver claim, free-agent pickup or trade the sheet didn’t record.',
+        gap: 'The next recorded move has this team sending it, but no earlier record shows them getting it.',
+    };
+    const legacySeasons = history.legacy?.seasons || [];
+    const legacyRange = legacySeasons.length ? `${Math.min(...legacySeasons)}–${Math.max(...legacySeasons)}` : '';
 
     // ---------- naming helpers ----------
     const teamsMap = leagueTeamManagers.teamManagersMap;
@@ -117,6 +129,7 @@
         if(t == 'trade') return ev.type == 'trade' || ev.type == 'unrecorded';
         if(t == 'add') return ev.type == 'waiver' || ev.type == 'free_agent';
         if(t == 'draft') return ev.type == 'draft';
+        if(t == 'hq') return ev.source == 'hq';
         return ev.type == t;
     };
 
@@ -191,6 +204,17 @@
 <div class="assetHistory">
     <h1>Asset History</h1>
     <p class="intro">Every trade, waiver claim, free-agent signing, drop and draft selection across {history.seasons.length} seasons, for every player <em>and</em> every draft pick. Click any player or pick to see how it changed hands over time.</p>
+    {#if history.legacy}
+        <details class="about">
+            <summary>Where the {legacyRange} history comes from</summary>
+            <p>Sleeper only goes back to July 2022. The {legacyRange} drafts and trades come from the {history.legacy.source}: its draft boards (every pick, who it originally belonged to and who used it) and its trade ledger, matched to today’s teams using the league’s owner history.</p>
+            <p>Waiver and free-agent moves from those years were never tracked, so players can turn up on a new team without a recorded move. Each HQ trade keeps the ledger’s original wording so you can check how it was read. Notes in yellow mark anything that was inferred or couldn’t be pinned down.</p>
+            {#if history.legacy.skipped?.length}
+                <p>Left out:</p>
+                <ul>{#each history.legacy.skipped as sk}<li>{sk.reason}</li>{/each}</ul>
+            {/if}
+        </details>
+    {/if}
 
     <div class="searchBar">
         <input type="search" placeholder="Search a player, pick (e.g. “2027 round 1”) or team…" bind:value={query} on:input={() => showSuggestions = true} on:focus={() => showSuggestions = true} on:keydown={(e) => { if(e.key == 'Escape') showSuggestions = false; if(e.key == 'Enter' && suggestions.length) select(suggestions[0]); }} aria-label="Search players, picks or teams" />
@@ -259,14 +283,22 @@
                                     {#if ev.linked}
                                         using <button class="link" on:click={() => select(ev.linked)}>{possessive(teamName(history.assets[ev.linked].original, ev.season))} {ordinal(history.assets[ev.linked].round)}-round pick</button>
                                     {/if}
+                                    {#if ev.approxDate}<div class="note">Draft date approximate; the HQ sheet doesn’t record it.</div>{/if}
+                                {:else if ev.type == 'import'}
+                                    Carried over to Sleeper on <TeamName roster={ev.to} season={ev.season} {leagueTeamManagers} /> when the league moved there
                                 {:else if ev.type == 'pick_used'}
                                     <TeamName roster={ev.roster} season={ev.season} {leagueTeamManagers} /> used it at {ev.pickLabel} to select
                                     <button class="link" on:click={() => select(ev.linked)}>{assetLabel(ev.linked)}</button>
+                                    {#if ev.approxDate}<div class="note">Draft date approximate; the HQ sheet doesn’t record it.</div>{/if}
                                 {:else if ev.type == 'trade'}
                                     Traded from <TeamName roster={ev.from} season={ev.season} {leagueTeamManagers} /> to <TeamName roster={ev.to} season={ev.season} {leagueTeamManagers} />
                                 {:else if ev.type == 'unrecorded'}
-                                    Moved from <TeamName roster={ev.from} season={ev.season} {leagueTeamManagers} /> to <TeamName roster={ev.to} season={ev.season} {leagueTeamManagers} />
-                                    <div class="note">Sleeper has no transaction record for this trade (it was probably made inside the startup draft room), so the date is approximate.</div>
+                                    {#if ev.from != null}
+                                        Moved from <TeamName roster={ev.from} season={ev.season} {leagueTeamManagers} /> to <TeamName roster={ev.to} season={ev.season} {leagueTeamManagers} />
+                                    {:else}
+                                        Joined <TeamName roster={ev.to} season={ev.season} {leagueTeamManagers} />
+                                    {/if}
+                                    <div class="note">{unrecordedNotes[ev.basis || 'sleeper']}</div>
                                 {:else if ev.type == 'waiver'}
                                     Claimed off waivers by <TeamName roster={ev.to} season={ev.season} {leagueTeamManagers} />{#if ev.bid != null} for <span class="faab">${ev.bid} FAAB</span>{/if}
                                 {:else if ev.type == 'free_agent'}
@@ -284,6 +316,14 @@
                                     {/if}
                                 {/if}
                             </div>
+                            {#if ev.type == 'trade' && ev.tx && history.transactions[ev.tx]?.source == 'hq'}
+                                <div class="hqMeta">
+                                    <span class="hqBadge">HQ sheet</span>
+                                    {#if history.transactions[ev.tx].note}<span class="small">{history.transactions[ev.tx].note}</span>{/if}
+                                </div>
+                                {#if history.transactions[ev.tx].conditions}<div class="cond"><strong>Conditions:</strong> {history.transactions[ev.tx].conditions}</div>{/if}
+                                {#each [history.transactions[ev.tx].dateNote, ...(history.transactions[ev.tx].flags || [])].filter(Boolean) as flag}<div class="flag">{flag}</div>{/each}
+                            {/if}
                             {#if ev.type == 'trade' && ev.tx}
                                 <div class="tradeBox">
                                     {#each tradeSides(ev.tx) as side}
@@ -309,6 +349,12 @@
                                         </div>
                                     {/each}
                                 </div>
+                                {#if history.transactions[ev.tx]?.text}
+                                    <details class="raw">
+                                        <summary>Original ledger text</summary>
+                                        <pre>{history.transactions[ev.tx].text}</pre>
+                                    </details>
+                                {/if}
                             {/if}
                         </div>
                     </li>
@@ -361,7 +407,9 @@
                                 {#if ev.type == 'waiver' && ev.bid != null}${ev.bid} FAAB{/if}
                                 {#if ev.type == 'draft'}{ev.draftName} · {ev.pickLabel}{/if}
                                 {#if ev.type == 'trade' && ev.tx}{history.transactions[ev.tx]?.moves.length} assets moved{/if}
-                                {#if ev.type == 'unrecorded'}not in Sleeper log{/if}
+                                {#if ev.type == 'unrecorded'}{ev.basis?.startsWith('hq') ? 'not in HQ ledger' : 'not in Sleeper log'}{/if}
+                                {#if ev.type == 'import'}2022 roster carryover{/if}
+                                {#if ev.source == 'hq'}<span class="hqBadge">HQ sheet</span>{/if}
                             </td>
                         </tr>
                     {/each}
@@ -424,6 +472,44 @@
     h1 {
         text-align: center;
         margin: 0.2em 0;
+    }
+    .about {
+        max-width: 640px;
+        margin: -0.6em auto 1.2em;
+        font-size: 0.9em;
+        line-height: 1.45;
+        color: var(--g555, #555);
+    }
+    .about summary { cursor: pointer; text-align: center; color: var(--blueTwo); }
+    .about ul { margin: 0; }
+    .hqMeta { display: flex; gap: 0.5em; align-items: center; margin-top: 0.35em; }
+    .hqBadge {
+        display: inline-block;
+        font-size: 0.7em;
+        padding: 0.05em 0.5em;
+        border-radius: 8px;
+        border: 1px solid var(--aaa);
+        color: var(--g555, #555);
+        white-space: nowrap;
+    }
+    .cond { font-size: 0.85em; margin-top: 0.35em; line-height: 1.4; }
+    .flag {
+        font-size: 0.82em;
+        margin-top: 0.35em;
+        padding: 0.3em 0.55em;
+        border-left: 3px solid var(--flag-edge, #d4a017);
+        background: var(--flag-bg, #fff8e1);
+        line-height: 1.4;
+    }
+    .raw { margin-top: 0.45em; font-size: 0.82em; }
+    .raw summary { cursor: pointer; color: var(--g999, #999); }
+    .raw pre {
+        white-space: pre-wrap;
+        font-family: inherit;
+        background: var(--eee);
+        border-radius: 6px;
+        padding: 0.5em 0.7em;
+        margin: 0.3em 0 0;
     }
     .intro {
         text-align: center;
@@ -587,6 +673,7 @@
     .tl.drop .tlDot { background: #d64545; }
     .tl.draft .tlDot, .tl.pick_used .tlDot, .tl.created .tlDot { background: var(--PICKSfade, #73b647); }
     .tl.commissioner .tlDot { background: #b07b00; }
+    .tl.import .tlDot { background: var(--blueOne); }
     .tlBody {
         flex-grow: 1;
         min-width: 0;
