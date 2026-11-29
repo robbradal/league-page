@@ -132,3 +132,223 @@ export const buildTree = (history, {asset: assetKey, team, event = null, tx = nu
     summary.lineupPts = Math.round(summary.lineupPts * 10) / 10;
     return {root, summary};
 };
+
+/**
+ * Trade-tree graph in the style of a dynasty "trade tree" chart: asset boxes and trade boxes,
+ * where several assets can flow into one trade (branches merge) and assets the team already had
+ * join a trade as "added" inputs. Follows one team's side forward in time.
+ *
+ * start: {asset, team, event} or {tx, team}. Returns {nodes, edges, summary}.
+ * Node kinds: 'asset' (role: start | added | mid | kept | lost), 'trade', 'faab'.
+ */
+export const buildTradeGraph = (history, start, lineup = null) => {
+    const team = start.team;
+    const nodes = new Map();
+    const edges = [];
+    const queue = [];
+    let truncated = false;
+
+    const addEdge = (from, to) => { if(!edges.some(e => e.from == from && e.to == to)) edges.push({from, to}); };
+
+    const tradeNode = (txID) => {
+        const id = 'tx:' + txID;
+        if(nodes.has(id)) return id;
+        const t = history.transactions[txID];
+        nodes.set(id, {
+            id, kind: 'trade', tx: txID, ts: t.ts, season: t.season,
+            partners: t.rosters.filter(r => r != team),
+            faabSent: t.faab.filter(f => f.from == team).reduce((a, f) => a + f.amount, 0),
+        });
+        // what came back starts new branches
+        for(const m of t.moves.filter(m => m.to == team)) {
+            const ev = sortedEvents(history, m.asset).find(e => e.tx == txID && e.to == team);
+            const child = assetNode(m.asset, ev || null, 'mid');
+            addEdge(id, child);
+        }
+        const faab = t.faab.filter(f => f.to == team).reduce((a, f) => a + f.amount, 0);
+        if(faab) { const fid = id + ':faab'; nodes.set(fid, {id: fid, kind: 'faab', amount: faab, role: 'kept'}); addEdge(id, fid); }
+        return id;
+    };
+
+    const assetNode = (key, startEv, role) => {
+        const id = `a:${key}:${startEv?.id ?? 'origin'}`;
+        if(nodes.has(id)) return id;
+        if(nodes.size > MAX_NODES) { truncated = true; }
+        const node = {id, kind: 'asset', asset: key, start: startEv, role, lineupPts: 0, outcome: {type: 'unknown'}};
+        nodes.set(id, node);
+        if(!truncated) queue.push(node);
+        else node.outcome = {type: 'truncated'};
+        return id;
+    };
+
+    const expand = (node) => {
+        const asset = history.assets[node.asset];
+        if(!asset) return;
+        const evs = sortedEvents(history, node.asset);
+        const startIdx = node.start ? evs.findIndex(e => e.id == node.start.id) : -1;
+        let leave = null;
+        for(const ev of evs.slice(startIdx + 1)) {
+            if(ev.type == 'pick_used' && ev.roster == team) { leave = ev; break; }
+            if(ev.type == 'pick_used') continue;
+            if(ev.from == team && ev.to != team) { leave = ev; break; }
+            if(ev.from == null && ev.to != null && ev.to != team && ev.type != 'waiver' && ev.type != 'free_agent') { leave = ev; break; }
+        }
+        node.lineupPts = lineupBetween(lineup, team, asset, node.start, leave);
+        if(!leave) {
+            const kept = asset.kind == 'pick' ? !asset.usedOn : asset.owner == team;
+            node.outcome = {type: kept ? (asset.kind == 'pick' ? 'unused' : 'kept') : 'gone'};
+            if(node.role == 'mid') node.role = kept ? 'kept' : 'lost';
+            return;
+        }
+        if(leave.type == 'pick_used') {
+            node.outcome = {type: 'drafted', ev: leave};
+            const draftEv = sortedEvents(history, leave.linked).find(e => e.type == 'draft' && e.linked == node.asset);
+            addEdge(node.id, assetNode(leave.linked, draftEv || null, 'mid'));
+            return;
+        }
+        if(leave.type == 'trade' && leave.tx && history.transactions[leave.tx]) {
+            node.outcome = {type: 'traded', ev: leave};
+            addEdge(node.id, tradeNode(leave.tx));
+            return;
+        }
+        node.outcome = {type: leave.type == 'drop' ? 'released' : leave.type == 'unrecorded' ? 'moved' : 'other', ev: leave, to: leave.to};
+        if(node.role == 'mid') node.role = 'lost';
+    };
+
+    if(start.tx) {
+        tradeNode(start.tx);
+    } else {
+        assetNode(start.asset, start.event, 'start');
+    }
+    while(queue.length) expand(queue.shift());
+
+    // pieces the team sent in a trade that didn't come from this tree join it as "added" inputs
+    for(const n of [...nodes.values()].filter(n => n.kind == 'trade')) {
+        const t = history.transactions[n.tx];
+        for(const m of t.moves.filter(m => m.from == team)) {
+            const fromTree = edges.some(e => e.to == n.id && nodes.get(e.from)?.asset == m.asset);
+            if(fromTree) continue;
+            const ev = [...sortedEvents(history, m.asset)].reverse().find(e => e.ts < t.ts && e.to == team) || null;
+            const id = `in:${m.asset}:${n.tx}`;
+            nodes.set(id, {id, kind: 'asset', asset: m.asset, start: ev, role: 'added', lineupPts: 0, outcome: {type: 'traded', ev: {ts: t.ts, season: t.season}}});
+            addEdge(id, n.id);
+        }
+    }
+
+    const all = [...nodes.values()];
+    const summary = {
+        lineupPts: Math.round(all.reduce((a, n) => a + (n.lineupPts || 0), 0) * 10) / 10,
+        kept: all.filter(n => n.kind == 'asset' && (n.outcome.type == 'kept' || n.outcome.type == 'unused')).map(n => n.asset),
+        released: all.filter(n => n.outcome?.type == 'released').length,
+        trades: all.filter(n => n.kind == 'trade').length,
+        truncated,
+    };
+    return {nodes: all, edges, summary, team};
+};
+
+/**
+ * Top-down layered layout: layer = longest path from a start, "added" inputs sit one row above
+ * the trade they join, rows are ordered to keep parents over children, boxes never overlap.
+ */
+export const layoutTradeGraph = (graph, {w = 160, h = 58, gapX = 18, gapY = 46} = {}) => {
+    const byId = new Map(graph.nodes.map(n => [n.id, n]));
+    const parents = new Map(graph.nodes.map(n => [n.id, []]));
+    const children = new Map(graph.nodes.map(n => [n.id, []]));
+    for(const e of graph.edges) { parents.get(e.to).push(e.from); children.get(e.from).push(e.to); }
+
+    // longest-path layering over the main flow (inputs placed afterwards)
+    const layer = new Map();
+    const isInput = (id) => byId.get(id).role == 'added';
+    const visit = (id, seen = new Set()) => {
+        if(layer.has(id)) return layer.get(id);
+        if(seen.has(id)) return 0;
+        seen.add(id);
+        const ps = parents.get(id).filter(p => !isInput(p));
+        const l = ps.length ? Math.max(...ps.map(p => visit(p, seen))) + 1 : 0;
+        layer.set(id, l);
+        return l;
+    };
+    graph.nodes.filter(n => !isInput(n.id)).forEach(n => visit(n.id));
+    for(const n of graph.nodes.filter(n => isInput(n.id))) {
+        const target = children.get(n.id)[0];
+        layer.set(n.id, Math.max(0, (layer.get(target) ?? 1) - 1));
+    }
+    // a trade must sit below all of its inputs
+    let changed = true;
+    while(changed) {
+        changed = false;
+        for(const e of graph.edges) {
+            if(layer.get(e.to) <= layer.get(e.from)) { layer.set(e.to, layer.get(e.from) + 1); changed = true; }
+        }
+    }
+
+    const rows = [];
+    for(const n of graph.nodes) (rows[layer.get(n.id)] ||= []).push(n.id);
+    for(let i = 0; i < rows.length; i++) rows[i] ||= [];
+
+    // initial order: depth-first from the starts, then barycenter sweeps
+    const order = new Map();
+    let k = 0;
+    const dfs = (id) => { if(order.has(id)) return; order.set(id, k++); children.get(id).forEach(dfs); };
+    graph.nodes.filter(n => !parents.get(n.id).length && !isInput(n.id)).forEach(n => dfs(n.id));
+    graph.nodes.forEach(n => dfs(n.id));
+    rows.forEach(r => r.sort((a, b) => order.get(a) - order.get(b)));
+    const pos = new Map();
+    const reindex = () => rows.forEach(r => r.forEach((id, i) => pos.set(id, i)));
+    reindex();
+    for(let sweep = 0; sweep < 4; sweep++) {
+        for(let i = 1; i < rows.length; i++) {
+            const bc = (id) => { const ps = parents.get(id); return ps.length ? ps.reduce((a, p) => a + pos.get(p), 0) / ps.length : pos.get(id); };
+            rows[i].sort((a, b) => bc(a) - bc(b));
+            reindex();
+        }
+        for(let i = rows.length - 2; i >= 0; i--) {
+            const bc = (id) => { const cs = children.get(id); return cs.length ? cs.reduce((a, c) => a + pos.get(c), 0) / cs.length : pos.get(id); };
+            rows[i].sort((a, b) => bc(a) - bc(b));
+            reindex();
+        }
+    }
+
+    // x positions: start packed, then alternate pulling nodes toward the centre of their neighbours
+    const x = new Map();
+    rows.forEach(r => r.forEach((id, i) => x.set(id, i * (w + gapX))));
+    const place = (row, want) => {
+        // least-squares placement that keeps order and spacing: merge overlapping clusters,
+        // each cluster centred on the average of where its members want to be
+        const step = w + gapX;
+        const clusters = [];
+        row.forEach((id, i) => {
+            let c = {ids: [id], sum: want(id), n: 1};
+            c.x = c.sum / c.n;
+            while(clusters.length) {
+                const prev = clusters[clusters.length - 1];
+                if(prev.x + prev.ids.length * step <= c.x) break;
+                clusters.pop();
+                const sum = prev.sum + c.ids.reduce((a, cid, j) => a + (want(cid) - (prev.ids.length + j) * step), 0);
+                c = {ids: [...prev.ids, ...c.ids], sum, n: prev.n + c.n};
+                c.x = c.sum / c.n;
+            }
+            clusters.push(c);
+        });
+        for(const c of clusters) c.ids.forEach((id, j) => x.set(id, c.x + j * step));
+    };
+    const centre = (ids) => ids.reduce((a, id) => a + x.get(id), 0) / ids.length;
+    for(let pass = 0; pass < 6; pass++) {
+        for(let i = 1; i < rows.length; i++) place(rows[i], id => parents.get(id).length ? centre(parents.get(id)) : x.get(id));
+        for(let i = rows.length - 2; i >= 0; i--) place(rows[i], id => children.get(id).length ? centre(children.get(id)) : x.get(id));
+    }
+    const minX = Math.min(...x.values());
+    const boxes = graph.nodes.map(n => ({id: n.id, x: x.get(n.id) - minX, y: layer.get(n.id) * (h + gapY), w, h}));
+    const at = new Map(boxes.map(b => [b.id, b]));
+    // orthogonal connectors: down from the parent, across, down into the child
+    const lines = graph.edges.map(e => {
+        const a = at.get(e.from), b = at.get(e.to);
+        const x1 = a.x + w / 2, y1 = a.y + h, x2 = b.x + w / 2, y2 = b.y, ym = y2 - gapY / 2;
+        return {from: e.from, to: e.to, d: `M${x1},${y1} V${ym} H${x2} V${y2}`};
+    });
+    return {
+        boxes, lines,
+        width: Math.max(...boxes.map(b => b.x + w)),
+        height: Math.max(...boxes.map(b => b.y + h)),
+    };
+};

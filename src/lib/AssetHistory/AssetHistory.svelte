@@ -3,7 +3,8 @@
     import { browser } from '$app/environment';
     import TeamName from './TeamName.svelte';
     import TreeNode from './TreeNode.svelte';
-    import { buildTree, holdings } from '../utils/helperFunctions/assetTree.js';
+    import TradeTreeDiagram from './TradeTreeDiagram.svelte';
+    import { buildTree, buildTradeGraph, holdings } from '../utils/helperFunctions/assetTree.js';
 
     export let history, players, leagueTeamManagers, initialAsset = null, initialView = 'moves';
 
@@ -220,6 +221,12 @@
         : treeTrade ? buildTree(history, {tx: treeTrade.tx, team: treeTrade.team}, history.rankings?.lineup)
         : treeHolding ? buildTree(history, {asset: selected, team: treeHolding.team, event: treeHolding.event}, history.rankings?.lineup)
         : null;
+    let treeStyle = 'diagram';
+    $: graph = detailMode != 'tree' ? null
+        : treeTrade ? buildTradeGraph(history, {tx: treeTrade.tx, team: treeTrade.team}, history.rankings?.lineup)
+        : treeHolding ? buildTradeGraph(history, {asset: selected, team: treeHolding.team, event: treeHolding.event}, history.rankings?.lineup)
+        : null;
+    $: treeSummary = graph?.summary;
     $: treeTeam = treeTrade ? treeTrade.team : treeHolding?.team;
     $: treeSeason = treeTrade ? history.transactions[treeTrade.tx]?.season : (treeHolding?.event?.season ?? selectedAsset?.season);
     const showTradeTree = (tx, team) => { treeTrade = {tx, team}; detailMode = 'tree'; detailEl?.scrollIntoView({behavior: 'smooth', block: 'start'}); };
@@ -329,23 +336,31 @@
                     </div>
                 {/if}
                 <div class="treeSummary">
-                    {#if tree.summary.kept.length || tree.summary.unused.length}
+                    {#if treeSummary.kept.length}
                         <strong>{teamName(treeTeam, history.currentSeason)}</strong> still has
-                        {#each [...tree.summary.kept, ...tree.summary.unused] as k, i}{i ? ', ' : ' '}<button class="link" on:click={() => select(k)}>{assetLabel(k)}</button>{/each}
+                        {#each treeSummary.kept as k, i}{i ? ', ' : ' '}<button class="link" on:click={() => select(k)}>{assetLabel(k)}</button>{/each}
                         from this branch.
                     {:else}
                         Nothing from this branch is still with <strong>{teamName(treeTeam, history.currentSeason)}</strong>.
                     {/if}
-                    {#if tree.summary.lineupPts}
-                        Along the way it put <strong>{tree.summary.lineupPts.toLocaleString()}</strong> points in their starting lineup{#if history.rankings}{' '}(counted from {Math.min(...history.rankings.pickupSeasons)}){/if}.
+                    {#if treeSummary.lineupPts}
+                        Along the way it put <strong>{treeSummary.lineupPts.toLocaleString()}</strong> points in their starting lineup{#if history.rankings}{' '}(counted from {Math.min(...history.rankings.pickupSeasons)}){/if}.
                     {/if}
-                    {#if tree.summary.released}{tree.summary.released} {tree.summary.released == 1 ? 'player was' : 'players were'} released.{/if}
+                    {#if treeSummary.released}{treeSummary.released} {treeSummary.released == 1 ? 'player was' : 'players were'} released.{/if}
                 </div>
-                <div class="treeWrap">
-                    <ul class="treeRoot">
-                        <TreeNode node={tree.root} label={assetLabel} sub={assetSub} {teamName} {select} {fmtDate} isRoot />
-                    </ul>
+                <div class="modeTabs small" role="group" aria-label="Tree style">
+                    <button class:active={treeStyle == 'diagram'} aria-pressed={treeStyle == 'diagram'} on:click={() => treeStyle = 'diagram'}>Diagram</button>
+                    <button class:active={treeStyle == 'list'} aria-pressed={treeStyle == 'list'} on:click={() => treeStyle = 'list'}>List</button>
                 </div>
+                {#if treeStyle == 'diagram'}
+                    <TradeTreeDiagram {graph} {history} {teamName} playerLabel={assetLabel} {select} {fmtDate} />
+                {:else}
+                    <div class="treeWrap">
+                        <ul class="treeRoot">
+                            <TreeNode node={tree.root} label={assetLabel} sub={assetSub} {teamName} {select} {fmtDate} isRoot />
+                        </ul>
+                    </div>
+                {/if}
             {:else}
             <ol class="timeline">
                 {#if selectedAsset.kind == 'pick'}
