@@ -2,6 +2,8 @@
     import { onMount, tick } from 'svelte';
     import { browser } from '$app/environment';
     import TeamName from './TeamName.svelte';
+    import TreeNode from './TreeNode.svelte';
+    import { buildTree, holdings } from '../utils/helperFunctions/assetTree.js';
 
     export let history, players, leagueTeamManagers, initialAsset = null, initialView = 'moves';
 
@@ -207,6 +209,22 @@
     $: selectedAsset = selected ? history.assets[selected] : null;
     $: selectedEvents = selectedAsset ? selectedAsset.events.map(id => history.events[id]) : [];
 
+    // ---------- trade tree ----------
+    let detailMode = 'timeline';
+    let treeSide = 0;
+    let treeTrade = null; // {tx, team} when a tree starts from one side of a trade
+    $: (selected, treeSide = 0, treeTrade = null);
+    $: assetHoldings = selectedAsset ? holdings(history, selected) : [];
+    $: treeHolding = assetHoldings[treeSide] || assetHoldings[0];
+    $: tree = detailMode != 'tree' ? null
+        : treeTrade ? buildTree(history, {tx: treeTrade.tx, team: treeTrade.team}, history.rankings?.lineup)
+        : treeHolding ? buildTree(history, {asset: selected, team: treeHolding.team, event: treeHolding.event}, history.rankings?.lineup)
+        : null;
+    $: treeTeam = treeTrade ? treeTrade.team : treeHolding?.team;
+    $: treeSeason = treeTrade ? history.transactions[treeTrade.tx]?.season : (treeHolding?.event?.season ?? selectedAsset?.season);
+    const showTradeTree = (tx, team) => { treeTrade = {tx, team}; detailMode = 'tree'; detailEl?.scrollIntoView({behavior: 'smooth', block: 'start'}); };
+    const shortDate = (ts) => new Date(ts).toLocaleDateString(undefined, {month: 'short', year: 'numeric'});
+
     const tradeSides = (txID) => {
         const tx = history.transactions[txID];
         if(!tx) return [];
@@ -288,6 +306,47 @@
                 <button class="close" on:click={clearSelection} aria-label="Close">✕</button>
             </div>
 
+            <div class="modeTabs" role="group" aria-label="Show">
+                <button class:active={detailMode == 'timeline'} aria-pressed={detailMode == 'timeline'} on:click={() => detailMode = 'timeline'}>History</button>
+                <button class:active={detailMode == 'tree'} aria-pressed={detailMode == 'tree'} on:click={() => detailMode = 'tree'}>Trade tree</button>
+            </div>
+
+            {#if detailMode == 'tree' && tree}
+                {#if treeTrade}
+                    <p class="treeIntro">
+                        {possessive(teamName(treeTrade.team, treeSeason))} side of the {fmtDate(history.transactions[treeTrade.tx].ts)} trade, followed forward.
+                        <button class="link" on:click={() => treeTrade = null}>Show this {selectedAsset.kind == 'pick' ? 'pick' : 'player'}’s tree instead</button>
+                    </p>
+                {:else}
+                    <div class="sideChips" role="group" aria-label="Whose side">
+                        <span class="small">Follow forward for:</span>
+                        {#each assetHoldings as h, i}
+                            <button class:active={treeHolding === h} aria-pressed={treeHolding === h} on:click={() => treeSide = i}>
+                                {teamName(h.team, h.event?.season ?? selectedAsset.season)}
+                                <span class="small">{h.event ? shortDate(h.event.ts) : 'original owner'}</span>
+                            </button>
+                        {/each}
+                    </div>
+                {/if}
+                <div class="treeSummary">
+                    {#if tree.summary.kept.length || tree.summary.unused.length}
+                        <strong>{teamName(treeTeam, history.currentSeason)}</strong> still has
+                        {#each [...tree.summary.kept, ...tree.summary.unused] as k, i}{i ? ', ' : ' '}<button class="link" on:click={() => select(k)}>{assetLabel(k)}</button>{/each}
+                        from this branch.
+                    {:else}
+                        Nothing from this branch is still with <strong>{teamName(treeTeam, history.currentSeason)}</strong>.
+                    {/if}
+                    {#if tree.summary.lineupPts}
+                        Along the way it put <strong>{tree.summary.lineupPts.toLocaleString()}</strong> points in their starting lineup{#if history.rankings}{' '}(counted from {Math.min(...history.rankings.pickupSeasons)}){/if}.
+                    {/if}
+                    {#if tree.summary.released}{tree.summary.released} {tree.summary.released == 1 ? 'player was' : 'players were'} released.{/if}
+                </div>
+                <div class="treeWrap">
+                    <ul class="treeRoot">
+                        <TreeNode node={tree.root} label={assetLabel} sub={assetSub} {teamName} {select} {fmtDate} isRoot />
+                    </ul>
+                </div>
+            {:else}
             <ol class="timeline">
                 {#if selectedAsset.kind == 'pick'}
                     <li class="tl created">
@@ -356,6 +415,7 @@
                                             <div class="tradeTeam">
                                                 {#if team(side.roster, ev.season).avatar}<img src={team(side.roster, ev.season).avatar} alt="" class="avatar" on:error={hideImg} />{/if}
                                                 <span>{teamName(side.roster, ev.season)} received</span>
+                                                <button class="treeBtn" on:click={() => showTradeTree(ev.tx, side.roster)} aria-label="Trade tree for {teamName(side.roster, ev.season)}">Tree</button>
                                             </div>
                                             <ul>
                                                 {#each side.received as key}
@@ -388,6 +448,7 @@
                     <li class="tl"><div class="tlDot"></div><div class="tlBody"><div class="tlTitle">No moves recorded.</div></div></li>
                 {/if}
             </ol>
+            {/if}
         </section>
     {/if}
 
@@ -723,6 +784,53 @@
     .detailMeta {
         font-size: 0.9em;
         line-height: 1.5;
+    }
+    .modeTabs, .sideChips {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.4em;
+        margin-top: 0.9em;
+    }
+    .modeTabs button, .sideChips button {
+        font: inherit;
+        font-size: 0.86em;
+        padding: 0.3em 0.8em;
+        border-radius: 999px;
+        border: 1px solid var(--ddd);
+        background: var(--fff);
+        color: inherit;
+        cursor: pointer;
+    }
+    .modeTabs button.active, .sideChips button.active {
+        border-color: var(--blueOne);
+        background: var(--headerPrimary);
+        font-weight: 600;
+    }
+    .sideChips .small { margin-left: 0.35em; font-weight: normal; }
+    .treeIntro { font-size: 0.9em; margin: 0.9em 0 0; }
+    .treeSummary {
+        margin-top: 0.8em;
+        padding: 0.6em 0.8em;
+        background: var(--transactHeader);
+        border: 1px solid var(--ddd);
+        border-radius: 8px;
+        font-size: 0.9em;
+        line-height: 1.5;
+    }
+    .treeWrap { overflow-x: auto; margin-top: 0.8em; padding-bottom: 0.4em; }
+    .treeRoot { padding: 0; margin: 0; }
+    .treeBtn {
+        margin-left: auto;
+        font: inherit;
+        font-size: 0.75em;
+        font-weight: normal;
+        padding: 0.1em 0.6em;
+        border-radius: 999px;
+        border: 1px solid var(--blueTwo);
+        background: none;
+        color: var(--blueTwo);
+        cursor: pointer;
     }
     .close {
         align-self: flex-start;

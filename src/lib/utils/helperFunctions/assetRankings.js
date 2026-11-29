@@ -154,6 +154,18 @@ export const buildRankings = async (history, startLeagueID, fetchFn = fetch, {po
             weekly.push({season, week: i + 1, rosters});
         });
     }
+    // each team's lineup points per player and week: {roster: {pid: [[season, week, pts], ...]}}
+    const lineup = {};
+    for(const w of weekly) {
+        for(const rid in w.rosters) {
+            const r = w.rosters[rid];
+            for(const pid of r.starters) {
+                if(!pid || pid == '0') continue;
+                ((lineup[rid] ||= {})[pid] ||= []).push([w.season, w.week, round1(r.points[pid] || 0)]);
+            }
+        }
+    }
+
     const pickups = [];
     for(const ev of history.events) {
         if((ev.type != 'waiver' && ev.type != 'free_agent') || ev.week == null) continue;
@@ -200,6 +212,7 @@ export const buildRankings = async (history, startLeagueID, fetchFn = fetch, {po
         rookieBusts: ranked(settled.filter(p => p.pickNo <= 12 && p.season <= currentSeason - 2), 'steal', 1),
         startupSteals: ranked(startup, 'steal'),
         pickups: bestPickups,
+        lineup,
         counts: {rookie: settled.length, startup: startup.length, pickups: pickups.length},
     };
 };
