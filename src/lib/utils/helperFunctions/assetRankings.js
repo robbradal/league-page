@@ -42,7 +42,7 @@ const monotoneDown = (values) => {
     return blocks.flatMap(b => Array(b.n).fill(b.sum / b.n));
 };
 
-export const buildRankings = async (history, startLeagueID, fetchFn = fetch, {positionOf = () => null, listSize = Infinity} = {}) => {
+export const buildRankings = async (history, startLeagueID, fetchFn = fetch, {positionOf = () => null, listSize = Infinity, keepInternals = false} = {}) => {
     // league chain: scoring settings and matchups per Sleeper season
     const leagues = {};
     let id = startLeagueID;
@@ -150,7 +150,7 @@ export const buildRankings = async (history, startLeagueID, fetchFn = fetch, {po
         weeks.forEach((m, i) => {
             if(!m.length) return;
             const rosters = {};
-            for(const t of m) rosters[t.roster_id] = {players: new Set(t.players || []), starters: new Set(t.starters || []), points: t.players_points || {}};
+            for(const t of m) rosters[t.roster_id] = {players: new Set(t.players || []), starters: new Set(t.starters || []), points: t.players_points || {}, total: t.points ?? 0, matchup: t.matchup_id ?? null};
             weekly.push({season, week: i + 1, rosters});
         });
     }
@@ -214,5 +214,7 @@ export const buildRankings = async (history, startLeagueID, fetchFn = fetch, {po
         pickups: bestPickups,
         lineup,
         counts: {rookie: settled.length, startup: startup.length, pickups: pickups.length},
+        // season production, weekly matchups and every pickup, for builders that need more than the lists
+        ...(keepInternals ? {internals: {prod, weekly, leagues, allPickups: pickups}} : {}),
     };
 };

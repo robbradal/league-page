@@ -4,13 +4,14 @@
     import TeamName from './TeamName.svelte';
     import TreeNode from './TreeNode.svelte';
     import TradeTreeDiagram from './TradeTreeDiagram.svelte';
+    import TeamHistory from './TeamHistory.svelte';
     import { buildTree, buildTradeGraph, buildAcquisitionGraph, acquisitionEvent, holdings } from '../utils/helperFunctions/assetTree.js';
 
     export let history, players, leagueTeamManagers, initialAsset = null, initialView = 'moves';
 
     const PAGE_SIZE = 75;
 
-    let view = ['moves', 'rosters', 'picks', 'best'].includes(initialView) ? initialView : 'moves';
+    let view = ['moves', 'rosters', 'picks', 'best', ...(history.teamHistory ? ['teams'] : [])].includes(initialView) ? initialView : (initialView == 'teams' ? 'rosters' : 'moves');
     let selected = initialAsset && history.assets[initialAsset] ? initialAsset : null;
     let query = '';
     let seasonFilter = 'all';
@@ -560,13 +561,17 @@
     {/if}
 
     <div class="viewTabs" role="tablist">
+        {#if history.teamHistory}<button role="tab" class:active={view == 'teams'} aria-selected={view == 'teams'} on:click={() => setView('teams')}>Teams</button>{/if}
         <button role="tab" class:active={view == 'rosters'} aria-selected={view == 'rosters'} on:click={() => setView('rosters')}>Rosters</button>
         <button role="tab" class:active={view == 'moves'} aria-selected={view == 'moves'} on:click={() => setView('moves')}>All moves</button>
         <button role="tab" class:active={view == 'picks'} aria-selected={view == 'picks'} on:click={() => setView('picks')}>Draft pick board</button>
         {#if R}<button role="tab" class:active={view == 'best'} aria-selected={view == 'best'} on:click={() => setView('best')}>Best picks</button>{/if}
     </div>
 
-    {#if view == 'moves'}
+    {#if view == 'teams' && history.teamHistory}
+        <TeamHistory data={history.teamHistory} rosterIDs={history.rosterIDs} {teamsMap}
+            {teamName} {currentTeamName} avatarOf={(r) => team(r, leagueTeamManagers.currentSeason)?.avatar} {assetLabel} {posTag} {select} />
+    {:else if view == 'moves'}
         <div class="filters">
             <select bind:value={seasonFilter} aria-label="Season">
                 <option value="all">All seasons</option>
@@ -1088,10 +1093,12 @@
     .viewTabs {
         display: flex;
         gap: 0.5em;
+        overflow-x: auto;
         border-bottom: 2px solid var(--blueOne);
         margin-bottom: 0.8em;
     }
     .viewTabs button {
+        white-space: nowrap;
         border: none;
         background: none;
         color: inherit;

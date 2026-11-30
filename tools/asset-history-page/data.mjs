@@ -4,6 +4,7 @@
 import fs from 'fs';
 import { buildAssetHistory } from '../../src/lib/utils/helperFunctions/assetHistoryBuilder.js';
 import { buildRankings } from '../../src/lib/utils/helperFunctions/assetRankings.js';
+import { buildTeamHistory } from '../../src/lib/utils/helperFunctions/teamHistory.js';
 import { leagueID } from '../../src/lib/utils/leagueInfo.js';
 
 const [outPath, legacyPath] = process.argv.slice(2);
@@ -43,7 +44,17 @@ for(const a of Object.values(history.assets)) {
     const p = all[a.playerID];
     if(p) players[a.playerID] = {fn: p.first_name, ln: p.last_name, pos: p.position, ...(p.team ? {t: p.team} : {})};
 }
-history.rankings = await buildRankings(history, L, fetch, {positionOf: pid => all[pid]?.position || (/^[A-Z]{2,3}$/.test(pid) ? 'DEF' : null)});
+const positionOf = pid => all[pid]?.position || (/^[A-Z]{2,3}$/.test(pid) ? 'DEF' : null);
+history.rankings = await buildRankings(history, L, fetch, {positionOf, keepInternals: true});
+history.teamHistory = await buildTeamHistory(history, history.rankings, fetch, {positionOf, standings: legacy?.standings || {}, champions: legacy?.champions || []});
+delete history.rankings.internals;
+// players the team pages name who never moved in a recorded transaction
+for(const t of Object.values(history.teamHistory.teams)) {
+    for(const k of [...t.scorers, ...t.franchisePlayers].map(x => x.player).concat(t.bestWeek ? [t.bestWeek.player] : [])) {
+        const pid = k.slice(7), p = all[pid];
+        if(p && !players[pid]) players[pid] = {fn: p.first_name, ln: p.last_name, pos: p.position, ...(p.team ? {t: p.team} : {})};
+    }
+}
 
 const out = {history, players, leagueTeamManagers: {currentSeason, teamManagersMap: map, users: {}}, generated: new Date().toISOString()};
 fs.mkdirSync(new URL('.', 'file://' + (outPath.startsWith('/') ? outPath : process.cwd() + '/' + outPath)), {recursive: true});
