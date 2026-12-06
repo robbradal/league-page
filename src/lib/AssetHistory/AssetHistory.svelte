@@ -5,13 +5,17 @@
     import TreeNode from './TreeNode.svelte';
     import TradeTreeDiagram from './TradeTreeDiagram.svelte';
     import TeamHistory from './TeamHistory.svelte';
+    import LeagueBoard from './LeagueBoard.svelte';
     import { buildTree, buildTradeGraph, buildAcquisitionGraph, acquisitionEvent, holdings } from '../utils/helperFunctions/assetTree.js';
 
     export let history, players, leagueTeamManagers, initialAsset = null, initialView = 'moves';
 
     const PAGE_SIZE = 75;
 
-    let view = ['moves', 'rosters', 'picks', 'best', ...(history.teamHistory ? ['teams'] : [])].includes(initialView) ? initialView : (initialView == 'teams' ? 'rosters' : 'moves');
+    let view = ['moves', 'rosters', 'picks', 'best', ...(history.teamHistory ? ['teams', 'league'] : [])].includes(initialView) ? initialView : (['teams', 'league'].includes(initialView) ? 'rosters' : 'moves');
+    let teamRoster = null;
+    const openTeam = (r) => { teamRoster = r; setView('teams'); if(browser) tabsEl?.scrollIntoView({behavior: 'smooth', block: 'start'}); };
+    let tabsEl;
     let selected = initialAsset && history.assets[initialAsset] ? initialAsset : null;
     let query = '';
     let seasonFilter = 'all';
@@ -560,7 +564,8 @@
         </section>
     {/if}
 
-    <div class="viewTabs" role="tablist">
+    <div class="viewTabs" role="tablist" bind:this={tabsEl}>
+        {#if history.teamHistory}<button role="tab" class:active={view == 'league'} aria-selected={view == 'league'} on:click={() => setView('league')}>League</button>{/if}
         {#if history.teamHistory}<button role="tab" class:active={view == 'teams'} aria-selected={view == 'teams'} on:click={() => setView('teams')}>Teams</button>{/if}
         <button role="tab" class:active={view == 'rosters'} aria-selected={view == 'rosters'} on:click={() => setView('rosters')}>Rosters</button>
         <button role="tab" class:active={view == 'moves'} aria-selected={view == 'moves'} on:click={() => setView('moves')}>All moves</button>
@@ -568,8 +573,11 @@
         {#if R}<button role="tab" class:active={view == 'best'} aria-selected={view == 'best'} on:click={() => setView('best')}>Best picks</button>{/if}
     </div>
 
-    {#if view == 'teams' && history.teamHistory}
-        <TeamHistory data={history.teamHistory} rosterIDs={history.rosterIDs} {teamsMap}
+    {#if view == 'league' && history.teamHistory}
+        <LeagueBoard data={history.teamHistory} rosterIDs={history.rosterIDs} {teamName} {currentTeamName}
+            avatarOf={(r) => team(r, leagueTeamManagers.currentSeason)?.avatar} {assetLabel} {posTag} {select} {openTeam} />
+    {:else if view == 'teams' && history.teamHistory}
+        <TeamHistory bind:roster={teamRoster} data={history.teamHistory} rosterIDs={history.rosterIDs} {teamsMap}
             {teamName} {currentTeamName} avatarOf={(r) => team(r, leagueTeamManagers.currentSeason)?.avatar} {assetLabel} {posTag} {select} />
     {:else if view == 'moves'}
         <div class="filters">

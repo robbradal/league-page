@@ -49,7 +49,8 @@ history.rankings = await buildRankings(history, L, fetch, {positionOf, keepInter
 history.teamHistory = await buildTeamHistory(history, history.rankings, fetch, {positionOf, standings: legacy?.standings || {}, champions: legacy?.champions || []});
 delete history.rankings.internals;
 // players the team pages name who never moved in a recorded transaction
-for(const t of Object.values(history.teamHistory.teams)) {
+const L = history.teamHistory.league;
+for(const t of [...Object.values(history.teamHistory.teams), {scorers: [...L.playerWeeks, ...L.playerSeasons, ...L.pickups, ...L.drops], franchisePlayers: []}]) {
     for(const k of [...t.scorers, ...t.franchisePlayers].map(x => x.player).concat(t.bestWeek ? [t.bestWeek.player] : [])) {
         const pid = k.slice(7), p = all[pid];
         if(p && !players[pid]) players[pid] = {fn: p.first_name, ln: p.last_name, pos: p.position, ...(p.team ? {t: p.team} : {})};

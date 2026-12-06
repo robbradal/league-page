@@ -403,11 +403,87 @@ export const buildTeamHistory = async (history, rankings, fetchFn = fetch, {posi
                 balance: r1(myTrades.reduce((s, t) => s + t.net, 0)), topPartner: topPartner ? {roster: parseInt(topPartner[0]), n: topPartner[1]} : null},
             pickups: {waivers: adds.filter(e => e.type == 'waiver').length, freeAgents: adds.filter(e => e.type == 'free_agent').length, faab,
                 biggestBid: bigBid ? {player: bigBid.asset, bid: bigBid.bid, season: bigBid.season} : null,
-                best: myPickups.slice(0, 3), worstDrops: myDrops.slice(0, 3).filter(d => d.value > 0)},
+                best: myPickups.slice(0, 3), worstDrops: myDrops.slice(0, 3).filter(d => d.value > 0),
+                pickupValue: r1(myPickups.reduce((a, p) => a + Math.max(0, p.lineupPar), 0)), dropCost: r1(myDrops.reduce((a, d) => a + Math.max(0, d.value), 0))},
             draft: {bestPick, steal, bust},
             longestTenured: current,
         };
     }
-    return {teams: out, firstSleeper, legacySeasons: Object.keys(standings).map(Number), weeksPlayed: rankings.completedWeeks,
+    // ---------- league-wide leaderboards
+    const TOP = 15;
+    const top = (list, f, n = TOP) => [...list].sort((a, b) => f(b) - f(a)).slice(0, n);
+    // trades: one row per trade, from the winning side
+    const byTx = {};
+    for(const r in trades) for(const t of trades[r]) (byTx[t.tx] ||= []).push({roster: parseInt(r), ...t});
+    const tradeRows = Object.values(byTx).map(sides => {
+        const s0 = [...sides].sort((a, b) => b.net - a.net);
+        const w = s0[0], l = s0[s0.length - 1];
+        return {tx: w.tx, ts: w.ts, season: w.season, source: w.source, winner: w.roster, loser: l.roster, margin: r1((w.net - l.net) / 2),
+            moved: r1(sides.reduce((a, x) => a + Math.abs(x.gotValue), 0)), assets: sides.reduce((a, x) => a + x.got.length, 0),
+            sides: sides.map(x => ({roster: x.roster, net: x.net, got: x.got}))};
+    });
+    // games: one row per game, from the winner's side
+    const playedGames = games.filter(g => result(g) != 'L');
+    const seen = new Set();
+    const gameRows = playedGames.filter(g => {
+        const k = `${g.season}-${g.week}-${Math.min(g.roster, g.opp)}-${Math.max(g.roster, g.opp)}`;
+        if(seen.has(k)) return false;
+        seen.add(k); return true;
+    });
+    const scoreRows = games.map(g => ({season: g.season, week: g.week, roster: g.roster, opp: g.opp, pf: r2(g.pf), pa: r2(g.pa), playoff: g.playoff, round: g.round || null, res: result(g)}));
+    const gRow = (g) => ({season: g.season, week: g.week, roster: g.roster, opp: g.opp, pf: r2(g.pf), pa: r2(g.pa), playoff: g.playoff, round: g.round || null});
+    // streaks, league-wide
+    const streakRows = [];
+    for(const R of rosterIDs) {
+        let cur = null;
+        const close = () => { if(cur && cur.n >= 3 && cur.res != 'T') streakRows.push(cur); };
+        for(const g of games.filter(x => x.roster == R && !x.playoff).sort((a, b) => a.season - b.season || a.week - b.week)) {
+            const res = result(g);
+            if(cur && cur.res == res) { cur.n++; cur.end = {season: g.season, week: g.week}; }
+            else { close(); cur = {roster: R, res, n: 1, start: {season: g.season, week: g.week}, end: {season: g.season, week: g.week}}; }
+        }
+        if(cur) { cur.active = true; close(); }
+    }
+    // seasons
+    const seasonList = [];
+    for(const s in seasonRows) for(const r in seasonRows[s]) {
+        const x = seasonRows[s][r], gp = x.w + x.l + x.t;
+        if(!gp) continue;
+        seasonList.push({season: parseInt(s), roster: parseInt(r), w: x.w, l: x.l, t: x.t, pf: r2(x.pf), pa: r2(x.pa), ppg: r2(x.pf / gp), pct: (x.w + x.t / 2) / gp,
+            finish: finishes[s]?.[r] || (champions.find(c => c.season == s)?.roster == r ? 'Champion' : null), inProgress: parseInt(s) == currentSeason});
+    }
+    const doneSeasons = seasonList.filter(x => !x.inProgress);
+    // players: best single games and best seasons for one team
+    const playerWeeks = [], playerSeasons = [];
+    for(const R in lineup) for(const pid in lineup[R]) {
+        const bySeason = {};
+        for(const [s, w, p] of lineup[R][pid]) {
+            playerWeeks.push({player: 'player:' + pid, roster: parseInt(R), season: s, week: w, pts: p});
+            (bySeason[s] ||= {pts: 0, starts: 0}); bySeason[s].pts += p; bySeason[s].starts++;
+        }
+        for(const s in bySeason) playerSeasons.push({player: 'player:' + pid, roster: parseInt(R), season: parseInt(s), pts: r1(bySeason[s].pts), starts: bySeason[s].starts});
+    }
+    const allDrops = Object.entries(drops).flatMap(([r, list]) => list.map(d => ({...d, roster: parseInt(r)})));
+    const league = {
+        lopsided: top(tradeRows, t => t.margin),
+        blockbusters: top(tradeRows, t => t.moved, 10),
+        pickups: top(allPickups, p => p.lineupPar).map(p => ({player: p.player, roster: p.roster, season: p.season, week: p.week, type: p.type, bid: p.bid, lineupPar: p.lineupPar, started: p.started})),
+        drops: top(allDrops, d => d.value),
+        highScores: top(scoreRows, g => g.pf),
+        lowScores: top(scoreRows, g => -g.pf),
+        blowouts: top(gameRows, g => g.pf - g.pa).map(gRow),
+        closest: top(gameRows.filter(g => g.pf != g.pa), g => -(g.pf - g.pa)).map(gRow),
+        toughLosses: top(scoreRows.filter(g => g.res == 'L'), g => g.pf),
+        uglyWins: top(scoreRows.filter(g => g.res == 'W'), g => -g.pf),
+        bestSeasons: top(doneSeasons, x => x.pct * 1e4 + x.ppg),
+        worstSeasons: top(doneSeasons, x => -x.pct * 1e4 - x.ppg),
+        ppgSeasons: top(doneSeasons, x => x.ppg),
+        winStreaks: top(streakRows.filter(x => x.res == 'W'), x => x.n, 10),
+        lossStreaks: top(streakRows.filter(x => x.res == 'L'), x => x.n, 10),
+        playerWeeks: top(playerWeeks, x => x.pts),
+        playerSeasons: top(playerSeasons, x => x.pts),
+    };
+
+    return {teams: out, league, firstSleeper, legacySeasons: Object.keys(standings).map(Number), weeksPlayed: rankings.completedWeeks,
         regularSeasonWeeks: Object.fromEntries(sleeperSeasons.map(s => [s, (leagues[s].settings.playoff_week_start || 15) - 1]))};
 };
